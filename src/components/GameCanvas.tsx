@@ -1,0 +1,1135 @@
+import React, { useEffect, useRef, useState } from 'react';
+import { GameTheme, AIDifficulty, GameMode, Ball, Paddle } from '../types';
+import { Socket } from 'socket.io-client';
+import { Award, RotateCcw, Volume2, VolumeX, Pause, Play, Home } from 'lucide-react';
+import { getTeamFlag } from './CupTournament';
+
+interface GameCanvasProps {
+  mode: GameMode;
+  theme: GameTheme;
+  difficulty: AIDifficulty;
+  socket: Socket | null;
+  roomId: string | null;
+  role: 'p1' | 'p2' | null;
+  p1ScoreOnline: number;
+  p2ScoreOnline: number;
+  isOnlineGameOver: boolean;
+  onlineWinner: 'p1' | 'p2' | null;
+  onLeaveGame: () => void;
+  onGameFinished?: (winner: 'p1' | 'p2', scoreP1: number, scoreP2: number) => void;
+  targetScore?: number;
+  totalRounds?: number;
+  userTeam?: string;
+  opponentTeam?: string;
+}
+
+// Fixed dimensions for physics calculation
+const VIRTUAL_WIDTH = 800;
+const VIRTUAL_HEIGHT = 450;
+
+const PADDLE_HEIGHT = 80;
+const PADDLE_WIDTH = 15;
+const BALL_RADIUS = 8;
+const INITIAL_BALL_SPEED = 5.5;
+const MAX_BALL_SPEED = 14;
+const PADDLE_SPEED = 6.5;
+const WINNING_SCORE = 7;
+
+export default function GameCanvas({
+  mode,
+  theme,
+  difficulty,
+  socket,
+  roomId,
+  role,
+  p1ScoreOnline,
+  p2ScoreOnline,
+  isOnlineGameOver,
+  onlineWinner,
+  onLeaveGame,
+  onGameFinished,
+  targetScore = 7,
+  totalRounds = 1,
+  userTeam = 'USA',
+  opponentTeam = 'GER',
+}: GameCanvasProps) {
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const containerRef = useRef<HTMLDivElement | null>(null);
+
+  // Sound effects enabled/disabled
+  const [muted, setMuted] = useState(false);
+  const audioContextRef = useRef<AudioContext | null>(null);
+
+  // Local state for single player / local 2P
+  const [gameState, setGameState] = useState<'playing' | 'paused' | 'gameover'>('playing');
+  const [scores, setScores] = useState({ p1: 0, p2: 0 });
+  const [winner, setWinner] = useState<'p1' | 'p2' | null>(null);
+
+  // Rounds state
+  const [roundsWon, setRoundsWon] = useState({ p1: 0, p2: 0 });
+  const [currentRoundNum, setCurrentRoundNum] = useState(1);
+  const [roundBanner, setRoundBanner] = useState<string | null>(null);
+
+  // References to keep track of current physics state without trigger re-renders
+  const ballRef = useRef<Ball>({ x: VIRTUAL_WIDTH / 2, y: VIRTUAL_HEIGHT / 2, vx: INITIAL_BALL_SPEED, vy: 2, radius: BALL_RADIUS });
+  const leftPaddleRef = useRef<Paddle>({ y: VIRTUAL_HEIGHT / 2 - PADDLE_HEIGHT / 2, height: PADDLE_HEIGHT, width: PADDLE_WIDTH, score: 0 });
+  const rightPaddleRef = useRef<Paddle>({ y: VIRTUAL_HEIGHT / 2 - PADDLE_HEIGHT / 2, height: PADDLE_HEIGHT, width: PADDLE_WIDTH, score: 0 });
+  const ballTrailRef = useRef<{ x: number; y: number }[]>([]);
+  const ballSpeedRef = useRef<number>(INITIAL_BALL_SPEED);
+
+  // Control inputs mapping
+  const keysPressedRef = useRef<Set<string>>(new Set());
+  const touchLeftYRef = useRef<number | null>(null);
+  const touchRightYRef = useRef<number | null>(null);
+
+  // Particle effects on hit
+  const particlesRef = useRef<{ x: number; y: number; vx: number; vy: number; color: string; size: number; alpha: number; decay: number }[]>([]);
+
+  // Sound generator
+  const playSound = (type: 'bounce' | 'score' | 'paddle' | 'win') => {
+    if (muted) return;
+    try {
+      if (!audioContextRef.current) {
+        audioContextRef.current = new (window.AudioContext || (window as any).webkitAudioContext)();
+      }
+      const ctx = audioContextRef.current;
+      if (ctx.state === 'suspended') {
+        ctx.resume();
+      }
+
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+
+      if (type === 'bounce') {
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(150, ctx.currentTime);
+        osc.frequency.exponentialRampToValueAtTime(100, ctx.currentTime + 0.15);
+        gain.gain.setValueAtTime(0.15, ctx.currentTime);
+        gain.gain.linearRampToValueAtTime(0.01, ctx.currentTime + 0.15);
+        osc.start();
+        osc.stop(ctx.currentTime + 0.15);
+      } else if (type === 'paddle') {
+        osc.type = 'triangle';
+        osc.frequency.setValueAtTime(320, ctx.currentTime);
+        osc.frequency.exponentialRampToValueAtTime(450, ctx.currentTime + 0.1);
+        gain.gain.setValueAtTime(0.2, ctx.currentTime);
+        gain.gain.linearRampToValueAtTime(0.01, ctx.currentTime + 0.1);
+        osc.start();
+        osc.stop(ctx.currentTime + 0.1);
+      } else if (type === 'score') {
+        osc.type = 'sawtooth';
+        osc.frequency.setValueAtTime(180, ctx.currentTime);
+        osc.frequency.exponentialRampToValueAtTime(360, ctx.currentTime + 0.4);
+        gain.gain.setValueAtTime(0.25, ctx.currentTime);
+        gain.gain.linearRampToValueAtTime(0.01, ctx.currentTime + 0.4);
+        osc.start();
+        osc.stop(ctx.currentTime + 0.4);
+      } else if (type === 'win') {
+        // High pitched victory fanfare
+        osc.type = 'triangle';
+        osc.frequency.setValueAtTime(440, ctx.currentTime);
+        osc.frequency.setValueAtTime(554, ctx.currentTime + 0.1);
+        osc.frequency.setValueAtTime(659, ctx.currentTime + 0.2);
+        osc.frequency.exponentialRampToValueAtTime(880, ctx.currentTime + 0.5);
+        gain.gain.setValueAtTime(0.3, ctx.currentTime);
+        gain.gain.linearRampToValueAtTime(0.01, ctx.currentTime + 0.55);
+        osc.start();
+        osc.stop(ctx.currentTime + 0.55);
+      }
+    } catch (e) {
+      console.warn("Web Audio API failed or blocked", e);
+    }
+  };
+
+  // Setup sound on interaction
+  useEffect(() => {
+    const handleInteraction = () => {
+      if (audioContextRef.current && audioContextRef.current.state === 'suspended') {
+        audioContextRef.current.resume();
+      }
+    };
+    window.addEventListener('click', handleInteraction);
+    window.addEventListener('touchstart', handleInteraction);
+    return () => {
+      window.removeEventListener('click', handleInteraction);
+      window.removeEventListener('touchstart', handleInteraction);
+    };
+  }, []);
+
+  // Initialize and Reset Ball position
+  const resetLocalBall = (dirX: number) => {
+    ballRef.current.x = VIRTUAL_WIDTH / 2;
+    ballRef.current.y = VIRTUAL_HEIGHT / 2;
+    ballSpeedRef.current = INITIAL_BALL_SPEED;
+
+    // Slight random angle (max 30 degrees)
+    const angle = (Math.random() * 2 - 1) * (Math.PI / 6);
+    ballRef.current.vx = dirX * ballSpeedRef.current * Math.cos(angle);
+    ballRef.current.vy = ballSpeedRef.current * Math.sin(angle);
+    ballTrailRef.current = [];
+  };
+
+  // Spawn visual collision particles
+  const spawnParticles = (x: number, y: number, color: string) => {
+    for (let i = 0; i < 12; i++) {
+      particlesRef.current.push({
+        x,
+        y,
+        vx: (Math.random() * 2 - 1) * 3,
+        vy: (Math.random() * 2 - 1) * 3,
+        color,
+        size: Math.random() * 3 + 2,
+        alpha: 1.0,
+        decay: Math.random() * 0.05 + 0.02,
+      });
+    }
+  };
+
+  // Keyboard controls listener
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      keysPressedRef.current.add(e.key.toLowerCase());
+      
+      // Stop page scrolling for arrow keys
+      if (['arrowup', 'arrowdown', ' '].includes(e.key.toLowerCase())) {
+        e.preventDefault();
+      }
+    };
+
+    const handleKeyUp = (e: KeyboardEvent) => {
+      keysPressedRef.current.delete(e.key.toLowerCase());
+    };
+
+    window.addEventListener('keydown', handleKeyDown);
+    window.addEventListener('keyup', handleKeyUp);
+    return () => {
+      window.removeEventListener('keydown', handleKeyDown);
+      window.removeEventListener('keyup', handleKeyUp);
+    };
+  }, []);
+
+  // Sync Score for Online game
+  useEffect(() => {
+    if (mode === 'online') {
+      setScores({ p1: p1ScoreOnline, p2: p2ScoreOnline });
+      if (isOnlineGameOver && onlineWinner) {
+        setWinner(onlineWinner);
+        setGameState('gameover');
+        playSound('win');
+      }
+    }
+  }, [p1ScoreOnline, p2ScoreOnline, isOnlineGameOver, onlineWinner, mode]);
+
+  // Main game loop (Local / VS AI)
+  useEffect(() => {
+    if (mode === 'online') return; // Server manages physics loop in Online mode
+
+    let animationId: number;
+    let lastTime = performance.now();
+
+    const updatePhysics = (dt: number) => {
+      if (gameState !== 'playing') return;
+
+      const ball = ballRef.current;
+      const leftPaddle = leftPaddleRef.current;
+      const rightPaddle = rightPaddleRef.current;
+
+      // --- Paddle Movement Inputs ---
+      // Left Paddle Keyboard
+      if (keysPressedRef.current.has('w')) {
+        leftPaddle.y = Math.max(0, leftPaddle.y - PADDLE_SPEED);
+      }
+      if (keysPressedRef.current.has('s')) {
+        leftPaddle.y = Math.min(VIRTUAL_HEIGHT - PADDLE_HEIGHT, leftPaddle.y + PADDLE_SPEED);
+      }
+
+      // Left Paddle Touch/Slide
+      if (touchLeftYRef.current !== null) {
+        leftPaddle.y = Math.max(0, Math.min(VIRTUAL_HEIGHT - PADDLE_HEIGHT, touchLeftYRef.current - PADDLE_HEIGHT / 2));
+      }
+
+      // Right Paddle Controls (Local 2P vs AI)
+      if (mode === 'local') {
+        if (keysPressedRef.current.has('arrowup')) {
+          rightPaddle.y = Math.max(0, rightPaddle.y - PADDLE_SPEED);
+        }
+        if (keysPressedRef.current.has('arrowdown')) {
+          rightPaddle.y = Math.min(VIRTUAL_HEIGHT - PADDLE_HEIGHT, rightPaddle.y + PADDLE_SPEED);
+        }
+        if (touchRightYRef.current !== null) {
+          rightPaddle.y = Math.max(0, Math.min(VIRTUAL_HEIGHT - PADDLE_HEIGHT, touchRightYRef.current - PADDLE_HEIGHT / 2));
+        }
+      } else {
+        // --- Human-like AI tracking logic ---
+        const targetY = ball.y - PADDLE_HEIGHT / 2;
+        const diff = targetY - rightPaddle.y;
+
+        // Settings based on difficulty level
+        let aiSpeed = 4.0;
+        let predictionErrorMargin = 15;
+        let responseZone = VIRTUAL_WIDTH * 0.6; // Only react when ball is past this X-coordinate (adds human delay)
+
+        if (difficulty === 'easy') {
+          aiSpeed = 3.0;
+          predictionErrorMargin = 40;
+          responseZone = VIRTUAL_WIDTH * 0.45;
+        } else if (difficulty === 'medium') {
+          aiSpeed = 5.2;
+          predictionErrorMargin = 20;
+          responseZone = VIRTUAL_WIDTH * 0.35;
+        } else if (difficulty === 'hard') {
+          aiSpeed = 8.5;
+          predictionErrorMargin = 5;
+          responseZone = 0; // Tracks from anywhere
+        }
+
+        // Apply visual delays: AI only moves if ball is moving towards it, or inside its response zone
+        if (ball.vx > 0 || ball.x > responseZone) {
+          // AI adds random drift to paddle target to simulate human imprecision
+          const activeDiff = diff + (Math.sin(performance.now() / 300) * predictionErrorMargin);
+          if (Math.abs(activeDiff) > 8) {
+            rightPaddle.y += Math.max(-aiSpeed, Math.min(aiSpeed, activeDiff * 0.15));
+            rightPaddle.y = Math.max(0, Math.min(VIRTUAL_HEIGHT - PADDLE_HEIGHT, rightPaddle.y));
+          }
+        }
+      }
+
+      // --- Ball Movement & Trails ---
+      ball.x += ball.vx;
+      ball.y += ball.vy;
+
+      // Add to ball trail for neon effects
+      ballTrailRef.current.push({ x: ball.x, y: ball.y });
+      if (ballTrailRef.current.length > 8) {
+        ballTrailRef.current.shift();
+      }
+
+      // Top/Bottom Wall Bounces
+      if (ball.y - BALL_RADIUS <= 0) {
+        ball.y = BALL_RADIUS;
+        ball.vy = -ball.vy;
+        playSound('bounce');
+        spawnParticles(ball.x, ball.y, theme === 'neon' ? '#39ff14' : theme === 'cyberpunk' ? '#ffd700' : '#ffffff');
+      } else if (ball.y + BALL_RADIUS >= VIRTUAL_HEIGHT) {
+        ball.y = VIRTUAL_HEIGHT - BALL_RADIUS;
+        ball.vy = -ball.vy;
+        playSound('bounce');
+        spawnParticles(ball.x, ball.y, theme === 'neon' ? '#39ff14' : theme === 'cyberpunk' ? '#ffd700' : '#ffffff');
+      }
+
+      // Left Paddle Collision
+      const p1X = 20;
+      if (
+        ball.vx < 0 &&
+        ball.x - BALL_RADIUS <= p1X + PADDLE_WIDTH &&
+        ball.x + BALL_RADIUS >= p1X &&
+        ball.y >= leftPaddle.y &&
+        ball.y <= leftPaddle.y + PADDLE_HEIGHT
+      ) {
+        // Advanced bounce angle relative to intersection center
+        const relativeIntersectY = (leftPaddle.y + PADDLE_HEIGHT / 2) - ball.y;
+        const normalizedIntersectY = relativeIntersectY / (PADDLE_HEIGHT / 2);
+        const bounceAngle = normalizedIntersectY * (Math.PI / 3.2); // max ~56 deg deflection
+
+        ballSpeedRef.current = Math.min(ballSpeedRef.current + 0.6, MAX_BALL_SPEED);
+        ball.vx = ballSpeedRef.current * Math.cos(bounceAngle);
+        ball.vy = -ballSpeedRef.current * Math.sin(bounceAngle);
+        ball.x = p1X + PADDLE_WIDTH + BALL_RADIUS; // resolve overlap
+
+        playSound('paddle');
+        spawnParticles(ball.x, ball.y, theme === 'soccer' ? '#22c55e' : theme === 'neon' ? '#00e5ff' : '#f97316');
+      }
+
+      // Right Paddle Collision
+      const p2X = VIRTUAL_WIDTH - 20 - PADDLE_WIDTH;
+      if (
+        ball.vx > 0 &&
+        ball.x + BALL_RADIUS >= p2X &&
+        ball.x - BALL_RADIUS <= p2X + PADDLE_WIDTH &&
+        ball.y >= rightPaddle.y &&
+        ball.y <= rightPaddle.y + PADDLE_HEIGHT
+      ) {
+        const relativeIntersectY = (rightPaddle.y + PADDLE_HEIGHT / 2) - ball.y;
+        const normalizedIntersectY = relativeIntersectY / (PADDLE_HEIGHT / 2);
+        const bounceAngle = normalizedIntersectY * (Math.PI / 3.2);
+
+        ballSpeedRef.current = Math.min(ballSpeedRef.current + 0.6, MAX_BALL_SPEED);
+        ball.vx = -ballSpeedRef.current * Math.cos(bounceAngle);
+        ball.vy = -ballSpeedRef.current * Math.sin(bounceAngle);
+        ball.x = p2X - BALL_RADIUS; // resolve overlap
+
+        playSound('paddle');
+        spawnParticles(ball.x, ball.y, theme === 'soccer' ? '#22c55e' : theme === 'neon' ? '#ff007f' : '#d946ef');
+      }
+
+      // Goal Bounds Check (Point Scored)
+      if (ball.x - BALL_RADIUS < 0) {
+        // Player 2 scores
+        const nextScoreP2 = scores.p2 + 1;
+        setScores(prev => ({ ...prev, p2: nextScoreP2 }));
+        playSound('score');
+
+        if (nextScoreP2 >= targetScore) {
+          const roundsNeeded = Math.ceil(totalRounds / 2);
+          const nextRoundsWonP2 = roundsWon.p2 + 1;
+          setRoundsWon(prev => ({ ...prev, p2: nextRoundsWonP2 }));
+
+          if (nextRoundsWonP2 >= roundsNeeded) {
+            setWinner('p2');
+            setGameState('gameover');
+            playSound('win');
+          } else {
+            setRoundBanner(`Round ${currentRoundNum} won by ${opponentTeam}!`);
+            setCurrentRoundNum(prev => prev + 1);
+            setScores({ p1: 0, p2: 0 });
+            resetLocalBall(1); // Serve towards Player 1
+            setTimeout(() => setRoundBanner(null), 2500);
+          }
+        } else {
+          resetLocalBall(1); // Serve towards Player 1
+        }
+      } else if (ball.x + BALL_RADIUS > VIRTUAL_WIDTH) {
+        // Player 1 scores
+        const nextScoreP1 = scores.p1 + 1;
+        setScores(prev => ({ ...prev, p1: nextScoreP1 }));
+        playSound('score');
+
+        if (nextScoreP1 >= targetScore) {
+          const roundsNeeded = Math.ceil(totalRounds / 2);
+          const nextRoundsWonP1 = roundsWon.p1 + 1;
+          setRoundsWon(prev => ({ ...prev, p1: nextRoundsWonP1 }));
+
+          if (nextRoundsWonP1 >= roundsNeeded) {
+            setWinner('p1');
+            setGameState('gameover');
+            playSound('win');
+          } else {
+            setRoundBanner(`Round ${currentRoundNum} won by ${userTeam}!`);
+            setCurrentRoundNum(prev => prev + 1);
+            setScores({ p1: 0, p2: 0 });
+            resetLocalBall(-1); // Serve towards Player 2
+            setTimeout(() => setRoundBanner(null), 2500);
+          }
+        } else {
+          resetLocalBall(-1); // Serve towards Player 2
+        }
+      }
+    };
+
+    const gameLoop = (timestamp: number) => {
+      const dt = timestamp - lastTime;
+      lastTime = timestamp;
+
+      updatePhysics(dt);
+      animationId = requestAnimationFrame(gameLoop);
+    };
+
+    animationId = requestAnimationFrame(gameLoop);
+    return () => cancelAnimationFrame(animationId);
+  }, [gameState, scores, mode, theme, difficulty]);
+
+  // Online Socket Packet Receiver
+  useEffect(() => {
+    if (mode !== 'online' || !socket || !roomId) return;
+
+    const handleStateUpdate = (data: {
+      ball: { x: number; y: number; vx: number; vy: number };
+      leftPaddleY: number;
+      rightPaddleY: number;
+    }) => {
+      // Sync authoritative positions
+      ballRef.current.x = data.ball.x;
+      ballRef.current.y = data.ball.y;
+      ballRef.current.vx = data.ball.vx;
+      ballRef.current.vy = data.ball.vy;
+      
+      // Update trail
+      ballTrailRef.current.push({ x: data.ball.x, y: data.ball.y });
+      if (ballTrailRef.current.length > 8) {
+        ballTrailRef.current.shift();
+      }
+
+      leftPaddleRef.current.y = data.leftPaddleY;
+      rightPaddleRef.current.y = data.rightPaddleY;
+    };
+
+    const handleScoreUpdate = (data: { p1: number; p2: number }) => {
+      playSound('score');
+      setScores({ p1: data.p1, p2: data.p2 });
+    };
+
+    const handleGameOver = (data: { winner: 'p1' | 'p2'; score: { p1: number; p2: number } }) => {
+      playSound('win');
+      setScores(data.score);
+      setWinner(data.winner);
+      setGameState('gameover');
+    };
+
+    socket.on('state_update', handleStateUpdate);
+    socket.on('score_update', handleScoreUpdate);
+    socket.on('game_over', handleGameOver);
+
+    // Initial server serve direction setup
+    resetLocalBall(1);
+
+    return () => {
+      socket.off('state_update', handleStateUpdate);
+      socket.off('score_update', handleScoreUpdate);
+      socket.off('game_over', handleGameOver);
+    };
+  }, [mode, socket, roomId]);
+
+  // Handle local keys and emit paddle moves online
+  useEffect(() => {
+    if (mode !== 'online' || !socket || !roomId || !role) return;
+
+    const interval = setInterval(() => {
+      const leftPaddle = leftPaddleRef.current;
+      const rightPaddle = rightPaddleRef.current;
+      let targetY = role === 'p1' ? leftPaddle.y : rightPaddle.y;
+
+      // Listen for local keyboard inputs depending on player's online seat
+      if (keysPressedRef.current.has('w') || keysPressedRef.current.has('arrowup')) {
+        targetY = Math.max(0, targetY - PADDLE_SPEED * 1.2);
+      }
+      if (keysPressedRef.current.has('s') || keysPressedRef.current.has('arrowdown')) {
+        targetY = Math.min(VIRTUAL_HEIGHT - PADDLE_HEIGHT, targetY + PADDLE_SPEED * 1.2);
+      }
+
+      // Support swipe touches as well
+      const touchY = role === 'p1' ? touchLeftYRef.current : touchRightYRef.current;
+      if (touchY !== null) {
+        targetY = Math.max(0, Math.min(VIRTUAL_HEIGHT - PADDLE_HEIGHT, touchY - PADDLE_HEIGHT / 2));
+      }
+
+      // Update locally immediately for zero-delay response
+      if (role === 'p1') {
+        leftPaddle.y = targetY;
+      } else {
+        rightPaddle.y = targetY;
+      }
+
+      // Send to server
+      socket.emit('paddle_move', { roomId, role, y: targetY });
+    }, 16); // 60hz input capture
+
+    return () => clearInterval(interval);
+  }, [mode, socket, roomId, role]);
+
+  // Main Canvas Painter (Theme engine, visual particle updater, grid layout)
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    let animId: number;
+
+    const render = () => {
+      // Clear with responsive bounding
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      
+      // Setup relative sizing multipliers (800x450 coordinate mapping)
+      const scaleX = canvas.width / VIRTUAL_WIDTH;
+      const scaleY = canvas.height / VIRTUAL_HEIGHT;
+
+      // 1. --- BACKGROUND & ARENA RENDER ---
+      if (theme === 'soccer') {
+        // Deep Minimal Pine/Moss Soccer Pitch
+        ctx.fillStyle = '#0F1511';
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+        // Draw horizontal soccer field stripes
+        ctx.fillStyle = '#0b0f0c';
+        const stripeHeight = canvas.height / 8;
+        for (let i = 0; i < 8; i += 2) {
+          ctx.fillRect(0, i * stripeHeight, canvas.width, stripeHeight);
+        }
+
+        // Thin elegant field lines
+        ctx.strokeStyle = 'rgba(255, 255, 255, 0.12)';
+        ctx.lineWidth = 1.5;
+
+        // Outer boundary rectangle
+        ctx.strokeRect(10 * scaleX, 10 * scaleY, (VIRTUAL_WIDTH - 20) * scaleX, (VIRTUAL_HEIGHT - 20) * scaleY);
+
+        // Half-way line
+        ctx.beginPath();
+        ctx.moveTo((VIRTUAL_WIDTH / 2) * scaleX, 10 * scaleY);
+        ctx.lineTo((VIRTUAL_WIDTH / 2) * scaleX, (VIRTUAL_HEIGHT - 10) * scaleY);
+        ctx.stroke();
+
+        // Center Circle
+        ctx.beginPath();
+        ctx.arc((VIRTUAL_WIDTH / 2) * scaleX, (VIRTUAL_HEIGHT / 2) * scaleY, 65 * scaleX, 0, Math.PI * 2);
+        ctx.stroke();
+
+        // Center spot
+        ctx.fillStyle = 'rgba(255, 255, 255, 0.2)';
+        ctx.beginPath();
+        ctx.arc((VIRTUAL_WIDTH / 2) * scaleX, (VIRTUAL_HEIGHT / 2) * scaleY, 4 * scaleX, 0, Math.PI * 2);
+        ctx.fill();
+
+        // Goalpost arcs
+        ctx.strokeRect(10 * scaleX, (VIRTUAL_HEIGHT / 2 - 90) * scaleY, 50 * scaleX, 180 * scaleY);
+        ctx.strokeRect((VIRTUAL_WIDTH - 60) * scaleX, (VIRTUAL_HEIGHT / 2 - 90) * scaleY, 50 * scaleX, 180 * scaleY);
+
+      } else if (theme === 'neon') {
+        // Flat Obsidian Void
+        ctx.fillStyle = '#040406';
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+        // Grid lines for perspective
+        ctx.strokeStyle = 'rgba(6, 182, 212, 0.04)'; // Cyan grid lines
+        ctx.lineWidth = 1;
+        const gridStep = 45 * scaleY;
+        for (let x = 0; x < canvas.width; x += gridStep * 2) {
+          ctx.beginPath();
+          ctx.moveTo(x, 0);
+          ctx.lineTo(x, canvas.height);
+          ctx.stroke();
+        }
+        for (let y = 0; y < canvas.height; y += gridStep) {
+          ctx.beginPath();
+          ctx.moveTo(0, y);
+          ctx.lineTo(canvas.width, y);
+          ctx.stroke();
+        }
+
+        // Center division line
+        ctx.strokeStyle = 'rgba(6, 182, 212, 0.25)'; // Glowing cyan split
+        ctx.lineWidth = 2;
+        ctx.setLineDash([8 * scaleY, 8 * scaleY]);
+        ctx.beginPath();
+        ctx.moveTo((VIRTUAL_WIDTH / 2) * scaleX, 0);
+        ctx.lineTo((VIRTUAL_WIDTH / 2) * scaleX, canvas.height);
+        ctx.stroke();
+        ctx.setLineDash([]);
+
+      } else {
+        // Cyberpunk Grid Background
+        ctx.fillStyle = '#080410';
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+        
+        // Draw Cyberpunk Grid lines (electric pink/magenta)
+        ctx.strokeStyle = 'rgba(236, 72, 153, 0.05)';
+        ctx.lineWidth = 1;
+        const gridSz = 40 * scaleX;
+        for (let x = 0; x < canvas.width; x += gridSz) {
+          ctx.beginPath();
+          ctx.moveTo(x, 0);
+          ctx.lineTo(x, canvas.height);
+          ctx.stroke();
+        }
+        for (let y = 0; y < canvas.height; y += gridSz) {
+          ctx.beginPath();
+          ctx.moveTo(0, y);
+          ctx.lineTo(canvas.width, y);
+          ctx.stroke();
+        }
+
+        // Glowing neon orange division line
+        ctx.strokeStyle = 'rgba(249, 115, 22, 0.2)';
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        ctx.moveTo((VIRTUAL_WIDTH / 2) * scaleX, 0);
+        ctx.lineTo((VIRTUAL_WIDTH / 2) * scaleX, canvas.height);
+        ctx.stroke();
+
+        // Corner tech decals
+        ctx.strokeStyle = 'rgba(236, 72, 153, 0.4)';
+        ctx.lineWidth = 2;
+        const dSize = 12 * scaleX;
+        // Top-Left corner decal
+        ctx.beginPath();
+        ctx.moveTo(15 * scaleX, (15 + dSize) * scaleY);
+        ctx.lineTo(15 * scaleX, 15 * scaleY);
+        ctx.lineTo((15 + dSize) * scaleX, 15 * scaleY);
+        ctx.stroke();
+        // Top-Right
+        ctx.beginPath();
+        ctx.moveTo((VIRTUAL_WIDTH - 15 - dSize) * scaleX, 15 * scaleY);
+        ctx.lineTo((VIRTUAL_WIDTH - 15) * scaleX, 15 * scaleY);
+        ctx.lineTo((VIRTUAL_WIDTH - 15) * scaleX, (15 + dSize) * scaleY);
+        ctx.stroke();
+        // Bottom-Left
+        ctx.beginPath();
+        ctx.moveTo(15 * scaleX, (VIRTUAL_HEIGHT - 15 - dSize) * scaleY);
+        ctx.lineTo(15 * scaleX, (VIRTUAL_HEIGHT - 15) * scaleY);
+        ctx.lineTo((15 + dSize) * scaleX, (VIRTUAL_HEIGHT - 15) * scaleY);
+        ctx.stroke();
+        // Bottom-Right
+        ctx.beginPath();
+        ctx.moveTo((VIRTUAL_WIDTH - 15 - dSize) * scaleX, (VIRTUAL_HEIGHT - 15) * scaleY);
+        ctx.lineTo((VIRTUAL_WIDTH - 15) * scaleX, (VIRTUAL_HEIGHT - 15) * scaleY);
+        ctx.lineTo((VIRTUAL_WIDTH - 15) * scaleX, (VIRTUAL_HEIGHT - 15 - dSize) * scaleY);
+        ctx.stroke();
+      }
+
+      // 2. --- DRAW BALL TRAIL ---
+      ballTrailRef.current.forEach((pos, idx) => {
+        const trailAlpha = (idx / ballTrailRef.current.length) * 0.22;
+        if (theme === 'soccer') {
+          ctx.fillStyle = `rgba(255, 255, 255, ${trailAlpha})`;
+        } else if (theme === 'neon') {
+          ctx.fillStyle = `rgba(6, 182, 212, ${trailAlpha})`; // neon cyan trail
+        } else {
+          ctx.fillStyle = idx % 2 === 0 ? `rgba(236, 72, 153, ${trailAlpha})` : `rgba(249, 115, 22, ${trailAlpha})`; // pink/orange ghost trail
+        }
+        ctx.beginPath();
+        ctx.arc(pos.x * scaleX, pos.y * scaleY, BALL_RADIUS * scaleX, 0, Math.PI * 2);
+        ctx.fill();
+      });
+
+      // 3. --- DRAW BALL ---
+      const ball = ballRef.current;
+      ctx.save();
+      if (theme === 'soccer') {
+        // Draw beautiful realistic retro leather soccer ball
+        // White base circle
+        ctx.fillStyle = '#FFFFFF';
+        ctx.beginPath();
+        ctx.arc(ball.x * scaleX, ball.y * scaleY, BALL_RADIUS * scaleX, 0, Math.PI * 2);
+        ctx.fill();
+
+        // Draw classic black leather soccer shapes
+        ctx.fillStyle = '#111827';
+        const r = BALL_RADIUS * scaleX;
+        const bx = ball.x * scaleX;
+        const by = ball.y * scaleY;
+        
+        // Center small pentagon
+        ctx.beginPath();
+        ctx.arc(bx, by, r * 0.35, 0, Math.PI * 2);
+        ctx.fill();
+
+        // Pentagonal lines to edge
+        ctx.strokeStyle = '#111827';
+        ctx.lineWidth = 1.2 * scaleX;
+        for (let angle = 0; angle < Math.PI * 2; angle += (Math.PI * 2) / 5) {
+          const startX = bx + Math.cos(angle) * (r * 0.35);
+          const startY = by + Math.sin(angle) * (r * 0.35);
+          const endX = bx + Math.cos(angle) * r;
+          const endY = by + Math.sin(angle) * r;
+          ctx.beginPath();
+          ctx.moveTo(startX, startY);
+          ctx.lineTo(endX, endY);
+          ctx.stroke();
+        }
+      } else if (theme === 'neon') {
+        // Glowing Neon Gold-Yellow Arcade sphere
+        ctx.fillStyle = '#ffff00';
+        ctx.shadowBlur = 15;
+        ctx.shadowColor = '#ffff00';
+        ctx.beginPath();
+        ctx.arc(ball.x * scaleX, ball.y * scaleY, BALL_RADIUS * scaleX, 0, Math.PI * 2);
+        ctx.fill();
+      } else {
+        // Glowing Pink Cyber core with digital target crosshair
+        ctx.fillStyle = '#ec4899';
+        ctx.shadowBlur = 12;
+        ctx.shadowColor = '#ec4899';
+        ctx.beginPath();
+        ctx.arc(ball.x * scaleX, ball.y * scaleY, BALL_RADIUS * scaleX, 0, Math.PI * 2);
+        ctx.fill();
+
+        // Outer tech ring overlay
+        ctx.strokeStyle = 'rgba(34, 211, 238, 0.7)'; // Cyan outer target ring
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.arc(ball.x * scaleX, ball.y * scaleY, BALL_RADIUS * 1.6 * scaleX, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+      ctx.restore();
+
+      // 4. --- DRAW PADDLES ---
+      const leftPaddle = leftPaddleRef.current;
+      const rightPaddle = rightPaddleRef.current;
+
+      ctx.save();
+      if (theme === 'soccer') {
+        // Left Paddle: Red Soccer Team Goal Post
+        ctx.fillStyle = '#ef4444';
+        ctx.fillRect(20 * scaleX, leftPaddle.y * scaleY, PADDLE_WIDTH * scaleX, PADDLE_HEIGHT * scaleY);
+        ctx.fillStyle = '#ffffff';
+        for (let i = 4; i < PADDLE_HEIGHT; i += 16) {
+          ctx.fillRect(20 * scaleX, (leftPaddle.y + i) * scaleY, PADDLE_WIDTH * scaleX, 3 * scaleY);
+        }
+
+        // Right Paddle: Blue Soccer Team Goal Post
+        ctx.fillStyle = '#3b82f6';
+        ctx.fillRect((VIRTUAL_WIDTH - 20 - PADDLE_WIDTH) * scaleX, rightPaddle.y * scaleY, PADDLE_WIDTH * scaleX, PADDLE_HEIGHT * scaleY);
+        ctx.fillStyle = '#ffffff';
+        for (let i = 4; i < PADDLE_HEIGHT; i += 16) {
+          ctx.fillRect((VIRTUAL_WIDTH - 20 - PADDLE_WIDTH) * scaleX, (rightPaddle.y + i) * scaleY, PADDLE_WIDTH * scaleX, 3 * scaleY);
+        }
+
+      } else if (theme === 'neon') {
+        // Left Paddle: Neon Hot Pink Laser
+        ctx.fillStyle = '#ff007f';
+        ctx.shadowBlur = 15;
+        ctx.shadowColor = '#ff007f';
+        ctx.fillRect(20 * scaleX, leftPaddle.y * scaleY, PADDLE_WIDTH * scaleX, PADDLE_HEIGHT * scaleY);
+
+        // Right Paddle: Neon Cyan Laser
+        ctx.fillStyle = '#00f0ff';
+        ctx.shadowBlur = 15;
+        ctx.shadowColor = '#00f0ff';
+        ctx.fillRect((VIRTUAL_WIDTH - 20 - PADDLE_WIDTH) * scaleX, rightPaddle.y * scaleY, PADDLE_WIDTH * scaleX, PADDLE_HEIGHT * scaleY);
+
+      } else {
+        // Cyberpunk Segmented Paddles
+        // Left Paddle: Cyber segmented orange
+        ctx.fillStyle = '#f97316';
+        ctx.shadowBlur = 10;
+        ctx.shadowColor = '#f97316';
+        const segCount = 4;
+        const segHeight = PADDLE_HEIGHT / segCount;
+        for (let i = 0; i < segCount; i++) {
+          ctx.fillRect(
+            20 * scaleX, 
+            (leftPaddle.y + i * segHeight + 2) * scaleY, 
+            PADDLE_WIDTH * scaleX, 
+            (segHeight - 4) * scaleY
+          );
+        }
+
+        // Right Paddle: Cyber segmented pink/violet
+        ctx.fillStyle = '#d946ef';
+        ctx.shadowBlur = 10;
+        ctx.shadowColor = '#d946ef';
+        for (let i = 0; i < segCount; i++) {
+          ctx.fillRect(
+            (VIRTUAL_WIDTH - 20 - PADDLE_WIDTH) * scaleX, 
+            (rightPaddle.y + i * segHeight + 2) * scaleY, 
+            PADDLE_WIDTH * scaleX, 
+            (segHeight - 4) * scaleY
+          );
+        }
+      }
+      ctx.restore();
+
+      // 5. --- UPDATE & DRAW PARTICLES ---
+      particlesRef.current.forEach((p) => {
+        p.x += p.vx;
+        p.y += p.vy;
+        p.alpha -= p.decay;
+
+        ctx.save();
+        ctx.globalAlpha = Math.max(0, p.alpha);
+        ctx.fillStyle = p.color;
+        ctx.beginPath();
+        ctx.arc(p.x * scaleX, p.y * scaleY, p.size * scaleX, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+      });
+      ctx.globalAlpha = 1.0;
+
+      // Filter out dead particles
+      particlesRef.current = particlesRef.current.filter(p => p.alpha > 0);
+
+      animId = requestAnimationFrame(render);
+    };
+
+    animId = requestAnimationFrame(render);
+    return () => cancelAnimationFrame(animId);
+  }, [theme]);
+
+  // Handle Resize beautifully on viewport frame update
+  useEffect(() => {
+    const handleResize = () => {
+      const container = containerRef.current;
+      const canvas = canvasRef.current;
+      if (!container || !canvas) return;
+
+      const containerWidth = container.clientWidth;
+      const containerHeight = container.clientHeight;
+
+      // Keep 16:9 Aspect Ratio
+      let targetWidth = containerWidth;
+      let targetHeight = (containerWidth * 9) / 16;
+
+      if (targetHeight > containerHeight) {
+        targetHeight = containerHeight;
+        targetWidth = (containerHeight * 16) / 9;
+      }
+
+      canvas.width = targetWidth;
+      canvas.height = targetHeight;
+    };
+
+    handleResize();
+    const observer = new ResizeObserver(handleResize);
+    if (containerRef.current) observer.observe(containerRef.current);
+
+    return () => observer.disconnect();
+  }, []);
+
+  // Touch handlers
+  const handleTouchStart = (e: React.TouchEvent<HTMLDivElement>) => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const rect = canvas.getBoundingClientRect();
+    const scaleY = VIRTUAL_HEIGHT / rect.height;
+
+    for (let i = 0; i < e.touches.length; i++) {
+      const t = e.touches[i];
+      const relX = t.clientX - rect.left;
+      const relY = (t.clientY - rect.top) * scaleY;
+
+      if (relX < rect.width / 2) {
+        touchLeftYRef.current = relY;
+      } else {
+        touchRightYRef.current = relY;
+      }
+    }
+  };
+
+  const handleTouchMove = (e: React.TouchEvent<HTMLDivElement>) => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const rect = canvas.getBoundingClientRect();
+    const scaleY = VIRTUAL_HEIGHT / rect.height;
+
+    for (let i = 0; i < e.touches.length; i++) {
+      const t = e.touches[i];
+      const relX = t.clientX - rect.left;
+      const relY = (t.clientY - rect.top) * scaleY;
+
+      if (relX < rect.width / 2) {
+        touchLeftYRef.current = relY;
+      } else {
+        touchRightYRef.current = relY;
+      }
+    }
+  };
+
+  const handleTouchEnd = (e: React.TouchEvent<HTMLDivElement>) => {
+    // If no fingers active, clear
+    if (e.touches.length === 0) {
+      touchLeftYRef.current = null;
+      touchRightYRef.current = null;
+      return;
+    }
+
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const rect = canvas.getBoundingClientRect();
+
+    let hasLeft = false;
+    let hasRight = false;
+
+    for (let i = 0; i < e.touches.length; i++) {
+      const t = e.touches[i];
+      const relX = t.clientX - rect.left;
+      if (relX < rect.width / 2) hasLeft = true;
+      else hasRight = true;
+    }
+
+    if (!hasLeft) touchLeftYRef.current = null;
+    if (!hasRight) touchRightYRef.current = null;
+  };
+
+  const restartLocalGame = () => {
+    setScores({ p1: 0, p2: 0 });
+    setWinner(null);
+    setGameState('playing');
+    leftPaddleRef.current.y = VIRTUAL_HEIGHT / 2 - PADDLE_HEIGHT / 2;
+    rightPaddleRef.current.y = VIRTUAL_HEIGHT / 2 - PADDLE_HEIGHT / 2;
+    resetLocalBall(Math.random() > 0.5 ? 1 : -1);
+  };
+
+  const togglePause = () => {
+    if (gameState === 'playing') {
+      setGameState('paused');
+    } else if (gameState === 'paused') {
+      setGameState('playing');
+    }
+  };
+
+  // Trigger callback to host when game over state reached
+  useEffect(() => {
+    if (gameState === 'gameover' && winner && onGameFinished) {
+      onGameFinished(winner, scores.p1, scores.p2);
+    }
+  }, [gameState, winner, onGameFinished]);
+
+  return (
+    <div className="flex flex-col items-center justify-center w-full h-full max-w-5xl mx-auto px-2 md:px-4">
+      {/* HUD Bar containing Score and Controllers */}
+      <div className="flex items-center justify-between w-full bg-[#111113]/85 border-b border-white/5 rounded-t-sm px-4 py-3.5 shadow-lg select-none relative z-20">
+        {/* Left Side: Score & Player Labels */}
+        <div className="flex flex-col">
+          <div className="flex items-center gap-5">
+            <div className="text-left">
+              <div className="text-[9px] uppercase tracking-[0.2em] text-white/30 font-bold flex items-center gap-1">
+                <span className="text-xs">{getTeamFlag(userTeam)}</span> {userTeam}
+              </div>
+              <div className="text-2xl font-light tracking-tighter tabular-nums text-white mt-1">
+                {scores.p1.toString().padStart(2, '0')}
+              </div>
+            </div>
+
+            <div className="text-white/20 font-light text-xs uppercase tracking-widest self-end pb-1">VS</div>
+
+            <div className="text-right">
+              <div className="text-[9px] uppercase tracking-[0.2em] text-white/30 font-bold flex items-center gap-1 justify-end">
+                {opponentTeam} <span className="text-xs">{getTeamFlag(opponentTeam)}</span>
+              </div>
+              <div className="text-2xl font-light tracking-tighter tabular-nums text-white mt-1">
+                {scores.p2.toString().padStart(2, '0')}
+              </div>
+            </div>
+          </div>
+          
+          {totalRounds > 1 && (
+            <div className="text-[9px] text-white/40 uppercase tracking-[0.2em] font-medium mt-1">
+              Rounds Won: <span className="text-emerald-400 font-bold">{roundsWon.p1}</span> - <span className="text-emerald-400 font-bold">{roundsWon.p2}</span> <span className="text-white/20">(Best of {totalRounds})</span>
+            </div>
+          )}
+        </div>
+
+        {/* Center: Extra Mode Title */}
+        <div className="hidden sm:block">
+          <span className="text-[10px] font-bold px-3 py-1 bg-white/5 text-white/50 border border-white/5 rounded-sm uppercase tracking-[0.2em]">
+            {mode === 'ai' ? `vs AI (${difficulty})` : mode === 'local' ? 'Local 2-Player' : 'Online Match'}
+          </span>
+        </div>
+
+        {/* Right Side: Options (Pause, Audio, Quit) */}
+        <div className="flex items-center gap-2">
+          <button
+            onClick={() => setMuted(!muted)}
+            className="p-2 bg-white/5 hover:bg-white/10 border border-white/5 transition rounded-sm text-white/60 cursor-pointer"
+            title={muted ? 'Unmute Sound' : 'Mute Sound'}
+          >
+            {muted ? <VolumeX className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}
+          </button>
+
+          {mode !== 'online' && gameState !== 'gameover' && (
+            <button
+              onClick={togglePause}
+              className="p-2 bg-white/5 hover:bg-white/10 border border-white/5 transition rounded-sm text-white/60 cursor-pointer"
+              title={gameState === 'paused' ? 'Resume Game' : 'Pause Game'}
+            >
+              {gameState === 'paused' ? <Play className="w-4 h-4 text-white" /> : <Pause className="w-4 h-4" />}
+            </button>
+          )}
+
+          <button
+            onClick={onLeaveGame}
+            className="p-2 bg-white/5 hover:bg-white/10 border border-white/10 transition rounded-sm text-white/80 font-bold text-[10px] uppercase tracking-wider flex items-center gap-1.5 cursor-pointer"
+          >
+            <Home className="w-3.5 h-3.5" />
+            <span className="hidden sm:inline">Exit</span>
+          </button>
+        </div>
+      </div>
+
+      {/* Canvas Box wrapper with responsiveness constraints */}
+      <div
+        ref={containerRef}
+        onTouchStart={handleTouchStart}
+        onTouchMove={handleTouchMove}
+        onTouchEnd={handleTouchEnd}
+        className="relative flex items-center justify-center w-full flex-grow bg-black rounded-b-sm overflow-hidden shadow-2xl border-x border-b border-white/5 min-h-[300px] md:min-h-[420px] touch-none select-none"
+      >
+        <canvas ref={canvasRef} className="block transition-all duration-150 shadow-inner" id="pong-canvas" />
+
+        {/* Mobile touch slide visual controls overlay */}
+        <div className="absolute inset-x-0 bottom-4 flex justify-between px-6 pointer-events-none opacity-40 select-none">
+          <div className="text-[9px] text-white/30 bg-black/80 px-2.5 py-1 rounded-sm border border-white/5 sm:hidden uppercase tracking-wider">
+            ← Slide Left Side To Move
+          </div>
+          {mode === 'local' && (
+            <div className="text-[9px] text-white/30 bg-black/80 px-2.5 py-1 rounded-sm border border-white/5 sm:hidden uppercase tracking-wider">
+              Slide Right Side To Move →
+            </div>
+          )}
+        </div>
+
+        {/* ROUND BANNER OVERLAY */}
+        {roundBanner && (
+          <div className="absolute inset-0 bg-black/75 flex flex-col items-center justify-center backdrop-blur-sm z-30 animate-pulse">
+            <div className="bg-[#111113]/95 border border-emerald-500/30 px-8 py-6 text-center max-w-sm rounded-sm shadow-2xl">
+              <div className="text-[10px] text-emerald-400 font-bold uppercase tracking-[0.25em] mb-1">Round Completed</div>
+              <h3 className="text-sm font-semibold text-white tracking-widest uppercase">{roundBanner}</h3>
+            </div>
+          </div>
+        )}
+
+        {/* PAUSE OVERLAY */}
+        {gameState === 'paused' && (
+          <div className="absolute inset-0 bg-black/90 flex flex-col items-center justify-center backdrop-blur-md transition-all animate-fade-in z-10">
+            <div className="bg-[#111113]/95 border border-white/10 rounded-sm p-8 text-center max-w-sm w-full mx-4 shadow-2xl">
+              <h2 className="text-xl font-bold text-white tracking-[0.2em] mb-2 uppercase">Game Paused</h2>
+              <p className="text-[10px] tracking-wider text-white/40 mb-6 leading-relaxed">Press the button below or Space to resume, or use W/S keys to control the left paddle.</p>
+              
+              <div className="flex gap-3 justify-center">
+                <button
+                  onClick={togglePause}
+                  className="px-6 py-2.5 bg-white text-black font-bold text-[10px] uppercase tracking-[0.15em] rounded-sm transition cursor-pointer"
+                >
+                  Resume
+                </button>
+                <button
+                  onClick={restartLocalGame}
+                  className="px-6 py-2.5 bg-transparent border border-white/15 text-white font-bold text-[10px] uppercase tracking-[0.15em] rounded-sm transition hover:bg-white/5 cursor-pointer"
+                >
+                  Restart
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* GAME OVER OVERLAY */}
+        {gameState === 'gameover' && (
+          <div className="absolute inset-0 bg-black/90 flex flex-col items-center justify-center backdrop-blur-md transition-all animate-fade-in z-10">
+            <div className="bg-[#111113]/95 border border-white/10 rounded-sm p-8 text-center max-w-sm w-full mx-4 shadow-2xl relative overflow-hidden">
+              <div className="inline-flex p-3 bg-white/5 text-white rounded-sm mb-4 border border-white/10">
+                <Award className="w-6 h-6" />
+              </div>
+
+              <h2 className="text-2xl font-bold text-white tracking-[0.2em] mb-2 uppercase">
+                {mode === 'ai' ? (
+                  winner === 'p1' ? 'YOU WIN' : 'COMPUTER WINS'
+                ) : mode === 'local' ? (
+                  winner === 'p1' ? 'PLAYER 1 WINS' : 'PLAYER 2 WINS'
+                ) : (
+                  role === winner ? 'VICTORY' : 'DEFEAT'
+                )}
+              </h2>
+
+              <p className="text-white/40 text-[10px] tracking-widest uppercase mb-6 leading-normal">
+                Final Score: <span className="text-white font-bold">{scores.p1}</span> - <span className="text-white font-bold">{scores.p2}</span>
+              </p>
+
+              <div className="flex flex-col gap-2">
+                {mode !== 'online' ? (
+                  <button
+                    onClick={restartLocalGame}
+                    className="w-full py-3.5 bg-white hover:bg-white/95 text-black font-bold uppercase tracking-[0.2em] text-[10px] rounded-sm transition"
+                  >
+                    Play Again
+                  </button>
+                ) : (
+                  <p className="text-[10px] text-white/30 tracking-wider mb-2">Thank you for playing Online! Return to Lobby to match again.</p>
+                )}
+                
+                <button
+                  onClick={onLeaveGame}
+                  className="w-full py-3 bg-transparent border border-white/10 hover:bg-white/5 text-white font-bold uppercase tracking-[0.2em] text-[10px] rounded-sm transition"
+                >
+                  Main Menu
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
