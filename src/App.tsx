@@ -723,7 +723,7 @@ export default function App() {
                 </div>
 
                 {/* Section B: Dynamic AI Difficulty Selector & Match Settings */}
-                {(selectedMode === 'ai' || selectedMode === 'local') && (
+                {(selectedMode === 'ai' || selectedMode === 'local' || activeScreen === 'menu') && (
                   <motion.div
                     initial={{ opacity: 0, height: 0 }}
                     animate={{ opacity: 1, height: 'auto' }}
@@ -967,6 +967,7 @@ export default function App() {
 
                 return (
                   <GameCanvas
+                    key={selectedTheme}
                     mode={selectedMode || 'ai'}
                     theme={selectedTheme}
                     difficulty={selectedDifficulty}

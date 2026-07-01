@@ -1,5 +1,5 @@
 {
-  "name": "Retro Soccer Pong",
+  "name": "PongPro",
   "description": "An incredibly smooth, responsive, and polished Pong game with multiple modes (vs AI, Local 2-Player, and Online Real-Time Multiplayer) and beautiful themes.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
