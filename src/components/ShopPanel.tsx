@@ -34,7 +34,7 @@ export const DASHBOARD_COLORS: DashboardColor[] = [
     bgGradient: 'from-[#19050A] to-[#2B0E14]',
     accentColor: '#EF4444',
     glowColor: 'rgba(239,68,68,0.06)',
-    priceCoins: 250,
+    priceCoins: 500,
     priceDiamonds: 0,
     isPremium: false
   },
@@ -45,7 +45,7 @@ export const DASHBOARD_COLORS: DashboardColor[] = [
     bgGradient: 'from-[#04120B] to-[#0A2619]',
     accentColor: '#10B981',
     glowColor: 'rgba(16,185,129,0.06)',
-    priceCoins: 500,
+    priceCoins: 1000,
     priceDiamonds: 0,
     isPremium: false
   },
@@ -67,8 +67,8 @@ export const DASHBOARD_COLORS: DashboardColor[] = [
     bgGradient: 'from-[#1A1403] to-[#2E2407]',
     accentColor: '#FBBF24',
     glowColor: 'rgba(251,191,36,0.08)',
-    priceCoins: 1000,
-    priceDiamonds: 25,
+    priceCoins: 2000,
+    priceDiamonds: 100,
     isPremium: false
   },
   {
@@ -158,10 +158,10 @@ export default function ShopPanel({ userProfile, onUpdateProfile, onBack }: Shop
   };
 
   const handleBuyPremium = () => {
-    // Buy premium membership: costs 500 coins and gives sapphire color + 20 free diamonds!
-    if (userProfile.coins < 300) {
+    // Buy premium membership: costs 2000 coins and gives sapphire color + 20 free diamonds!
+    if (userProfile.coins < 2000) {
       soundEngine.playError();
-      setPurchaseError('Pro Membership upgrade requires 300 Coins.');
+      setPurchaseError('Pro Membership upgrade requires 2000 Coins.');
       return;
     }
 
@@ -169,7 +169,7 @@ export default function ShopPanel({ userProfile, onUpdateProfile, onBack }: Shop
     setMembershipStatus('premium');
     const nextUnlocked = [...userProfile.unlockedColors, 'sapphire'];
     onUpdateProfile({
-      coins: userProfile.coins - 300,
+      coins: userProfile.coins - 2000,
       diamonds: userProfile.diamonds + 15,
       unlockedColors: nextUnlocked,
       selectedColor: 'sapphire'
@@ -199,9 +199,15 @@ export default function ShopPanel({ userProfile, onUpdateProfile, onBack }: Shop
     }
 
     soundEngine.playSuccess();
+    
+    let coinsGained = 0;
+    if (pts === 20) coinsGained = 50;
+    else if (pts === 100) coinsGained = 300;
+    else coinsGained = Math.floor(pts * 2.5);
+
     onUpdateProfile({
       points: userProfile.points - pts,
-      coins: userProfile.coins + Math.floor(pts * 2.5)
+      coins: userProfile.coins + coinsGained
     });
     setSaveSuccess(true);
     setTimeout(() => setSaveSuccess(false), 2000);
@@ -288,55 +294,6 @@ export default function ShopPanel({ userProfile, onUpdateProfile, onBack }: Shop
             {saveSuccess ? 'Saved' : 'Save'}
           </button>
         </form>
-      </div>
-
-      {/* Player Care Cabinet & Testing */}
-      <div className="bg-[#1c1c24]/40 border border-white/5 p-4 rounded-sm mb-6 text-left">
-        <h3 className="text-[10px] font-bold text-yellow-500 uppercase tracking-[0.2em] mb-3 flex items-center gap-1.5">
-          <Sparkles className="w-3.5 h-3.5 text-yellow-500 animate-pulse" /> Player Care Cabinet & Testing
-        </h3>
-        <p className="text-[9px] text-white/40 uppercase tracking-widest mb-3 leading-normal">
-          Need coins to unlock premium content or want to perform a quick diagnostics reset? Try these instant commands:
-        </p>
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-          <button
-            type="button"
-            onClick={() => {
-              soundEngine.playSuccess();
-              onUpdateProfile({
-                coins: userProfile.coins + 1000,
-                diamonds: userProfile.diamonds + 10
-              });
-              setSaveSuccess(true);
-              setTimeout(() => setSaveSuccess(false), 2000);
-            }}
-            onMouseEnter={() => soundEngine.playHover()}
-            className="py-2.5 px-3 bg-yellow-500/10 hover:bg-yellow-500/20 border border-yellow-500/20 hover:border-yellow-500/40 text-yellow-400 font-extrabold uppercase tracking-widest text-[9px] rounded-sm transition cursor-pointer flex items-center justify-center gap-1.5"
-          >
-            <span>💰 Claim +1000 Coins & +10 Diamonds</span>
-          </button>
-          
-          <button
-            type="button"
-            onClick={() => {
-              if (confirm("Reset coins, diamonds, points, colors and stats back to original default settings?")) {
-                onUpdateProfile({
-                  name: 'Striker',
-                  coins: 100,
-                  diamonds: 5,
-                  points: 0,
-                  unlockedColors: ['default', 'amber'],
-                  selectedColor: 'default',
-                  winCount: 0,
-                  lossCount: 0
-                });
-              }
-            }}
-            className="py-2.5 px-3 bg-red-950/40 hover:bg-red-950/80 border border-red-500/20 hover:border-red-500/40 text-red-400 font-extrabold uppercase tracking-widest text-[9px] rounded-sm transition cursor-pointer flex items-center justify-center gap-1.5"
-          >
-            <span>⚠️ Reset Wallet & Stats</span>
-          </button>
-        </div>
       </div>
 
       {/* Main Colors Section */}
@@ -426,7 +383,7 @@ export default function ShopPanel({ userProfile, onUpdateProfile, onBack }: Shop
             disabled={membershipStatus === 'premium'}
             className="w-full py-2 bg-blue-600 hover:bg-blue-500 disabled:bg-blue-500/10 disabled:text-white/20 disabled:border-transparent text-white font-bold text-[9px] uppercase tracking-widest rounded-sm transition cursor-pointer flex items-center justify-center gap-1.5 border border-blue-500/20"
           >
-            {membershipStatus === 'premium' ? 'Active' : 'Upgrade • 300 Coins'}
+            {membershipStatus === 'premium' ? 'Active' : 'Upgrade • 2000 Coins'}
           </button>
         </div>
 
@@ -471,7 +428,7 @@ export default function ShopPanel({ userProfile, onUpdateProfile, onBack }: Shop
               onClick={() => handleExchangePointsForCoins(100)}
               className="w-full py-2 bg-emerald-700/60 hover:bg-emerald-700 hover:text-white text-white/80 font-bold text-[9px] uppercase tracking-widest rounded-sm transition cursor-pointer flex items-center justify-center gap-1 border border-emerald-500/20"
             >
-              100 Pts ➜ 250 Coins <ChevronRight className="w-3 h-3" />
+              100 Pts ➜ 300 Coins <ChevronRight className="w-3 h-3" />
             </button>
           </div>
         </div>

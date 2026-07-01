@@ -44,6 +44,19 @@ export default function App() {
         const parsed = JSON.parse(saved);
         // Ensure properties exist
         if (parsed.name && typeof parsed.coins === 'number') {
+          if (!parsed.unlockedThemes) {
+            parsed.unlockedThemes = ['soccer', 'neon', 'cyberpunk', 'pro'];
+          } else if (!parsed.unlockedThemes.includes('pro')) {
+            parsed.unlockedThemes.push('pro');
+          }
+          // Force reset coins/diamonds/points as requested
+          if (!parsed.hasReset1) {
+            parsed.coins = 0;
+            parsed.diamonds = 0;
+            parsed.points = 0;
+            parsed.hasReset1 = true;
+            localStorage.setItem('pong_pro_user_profile', JSON.stringify(parsed));
+          }
           return parsed;
         }
       } catch (e) {
@@ -52,10 +65,11 @@ export default function App() {
     }
     return {
       name: 'Striker',
-      coins: 100, // start with 100 coins
-      diamonds: 5, // start with 5 diamonds
+      coins: 0,
+      diamonds: 0,
       points: 0,
       unlockedColors: ['default', 'amber'],
+      unlockedThemes: ['soccer', 'neon', 'cyberpunk', 'pro'],
       selectedColor: 'default',
       winCount: 0,
       lossCount: 0
@@ -97,7 +111,7 @@ export default function App() {
         targetType: 'play_matches',
         targetValue: 3,
         currentValue: 0,
-        rewardCoins: 50,
+        rewardCoins: 10,
         rewardDiamonds: 1,
         completed: false,
         claimed: false,
@@ -109,7 +123,7 @@ export default function App() {
         targetType: 'win_matches',
         targetValue: 3,
         currentValue: 0,
-        rewardCoins: 100,
+        rewardCoins: 10,
         rewardDiamonds: 2,
         completed: false,
         claimed: false,
@@ -121,7 +135,7 @@ export default function App() {
         targetType: 'play_rounds',
         targetValue: 10,
         currentValue: 0,
-        rewardCoins: 80,
+        rewardCoins: 10,
         rewardDiamonds: 1,
         completed: false,
         claimed: false,
@@ -297,14 +311,19 @@ export default function App() {
     if (selectedMode === 'cup26' && tournament && activeTournamentMatchId) {
       const isUserWin = winner === 'p1';
       
-      // Calculate earnings (each game 10 points and 1 diamond for win)
+      // Calculate earnings
       const diamondsGained = isUserWin ? 1 : 0;
-      const pointsGained = isUserWin ? 10 : 3;
+      let pointsGained = 0;
+      if (isUserWin) {
+        pointsGained = customTotalRounds === 1 ? 10 : 20;
+      } else {
+        pointsGained = -5;
+      }
 
       const updatedProfile = {
         ...userProfile,
-        diamonds: userProfile.diamonds + diamondsGained,
-        points: userProfile.points + pointsGained,
+        diamonds: Math.max(0, userProfile.diamonds + diamondsGained),
+        points: Math.max(0, userProfile.points + pointsGained),
         winCount: userProfile.winCount + (isUserWin ? 1 : 0),
         lossCount: userProfile.lossCount + (isUserWin ? 0 : 1)
       };
@@ -443,15 +462,21 @@ export default function App() {
       });
 
     } else if (selectedMode !== 'online') {
-      // General match rewards calculation (each game 10 points and 1 diamond for win)
+      // General match rewards calculation
       const isUserWin = winner === 'p1';
       const diamondsGained = isUserWin ? 1 : 0;
-      const pointsGained = isUserWin ? 10 : 3;
+      
+      let pointsGained = 0;
+      if (isUserWin) {
+        pointsGained = customTotalRounds === 1 ? 10 : 20;
+      } else {
+        pointsGained = -5;
+      }
 
       setUserProfile(prev => ({
         ...prev,
-        diamonds: prev.diamonds + diamondsGained,
-        points: prev.points + pointsGained,
+        diamonds: Math.max(0, prev.diamonds + diamondsGained),
+        points: Math.max(0, prev.points + pointsGained),
         winCount: prev.winCount + (isUserWin ? 1 : 0),
         lossCount: prev.lossCount + (isUserWin ? 0 : 1)
       }));
@@ -497,7 +522,10 @@ export default function App() {
           <div className="w-6 h-6 flex items-center justify-center rounded-sm" style={{ backgroundColor: themeStyle.accentColor }}>
             <div className="w-3.5 h-3.5 bg-black rounded-full" />
           </div>
-          <span className="text-sm md:text-base font-bold tracking-[0.25em] uppercase text-white">Pong Pro</span>
+          <div className="flex flex-col">
+            <span className="text-sm md:text-base font-bold tracking-[0.25em] uppercase text-white">Pong Pro</span>
+            <span className="text-[8px] tracking-[0.2em] uppercase text-yellow-500/70">Beta Version</span>
+          </div>
         </div>
 
         {/* Stats Summary & Customization Buttons shortcuts inside Header */}
@@ -837,7 +865,7 @@ export default function App() {
 
                 {/* Section C: Theme Skin selection */}
                 <div className="border-t border-white/5 pt-5">
-                  <ThemeSelector selectedTheme={selectedTheme} onSelectTheme={setSelectedTheme} />
+                  <ThemeSelector selectedTheme={selectedTheme} onSelectTheme={setSelectedTheme} userProfile={userProfile} onUpdateProfile={setUserProfile} />
                 </div>
 
                 {/* Section D: Daily Missions */}

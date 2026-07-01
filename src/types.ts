@@ -1,4 +1,4 @@
-export type GameTheme = 'soccer' | 'neon' | 'cyberpunk';
+export type GameTheme = 'soccer' | 'neon' | 'cyberpunk' | 'pro';
 export type AIDifficulty = 'easy' | 'medium' | 'hard';
 export type GameMode = 'ai' | 'local' | 'online' | 'cup26';
 export type GameState = 'menu' | 'lobby' | 'playing' | 'paused' | 'gameover' | 'cup26' | 'shop';
@@ -22,6 +22,7 @@ export interface UserProfile {
   diamonds: number;
   points: number;
   unlockedColors: string[];
+  unlockedThemes: string[];
   selectedColor: string;
   winCount: number;
   lossCount: number;

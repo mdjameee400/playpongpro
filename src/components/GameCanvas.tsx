@@ -320,7 +320,7 @@ export default function GameCanvas({
       }
 
       // Left Paddle Collision
-      const p1X = 20;
+      const p1X = 25;
       if (
         ball.vx < 0 &&
         ball.x - BALL_RADIUS <= p1X + PADDLE_WIDTH &&
@@ -343,7 +343,7 @@ export default function GameCanvas({
       }
 
       // Right Paddle Collision
-      const p2X = VIRTUAL_WIDTH - 20 - PADDLE_WIDTH;
+      const p2X = VIRTUAL_WIDTH - 25 - PADDLE_WIDTH;
       if (
         ball.vx > 0 &&
         ball.x + BALL_RADIUS >= p2X &&
@@ -608,6 +608,36 @@ export default function GameCanvas({
         ctx.stroke();
         ctx.setLineDash([]);
 
+      } else if (theme === 'pro') {
+        // Soccer Field Green
+        ctx.fillStyle = '#16a34a';
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+        
+        // White border
+        ctx.strokeStyle = '#ffffff';
+        ctx.lineWidth = 4;
+        ctx.strokeRect(10 * scaleX, 10 * scaleY, (VIRTUAL_WIDTH - 20) * scaleX, (VIRTUAL_HEIGHT - 20) * scaleY);
+
+        // Center line & circle
+        ctx.strokeStyle = '#ffffff';
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.moveTo((VIRTUAL_WIDTH / 2) * scaleX, 10 * scaleY);
+        ctx.lineTo((VIRTUAL_WIDTH / 2) * scaleX, (VIRTUAL_HEIGHT - 10) * scaleY);
+        ctx.stroke();
+
+        ctx.beginPath();
+        ctx.arc((VIRTUAL_WIDTH / 2) * scaleX, (VIRTUAL_HEIGHT / 2) * scaleY, 50 * scaleY, 0, Math.PI * 2);
+        ctx.stroke();
+
+        // White goals
+        ctx.strokeStyle = '#ffffff';
+        ctx.lineWidth = 4;
+        // Left goal
+        ctx.strokeRect(10 * scaleX, (VIRTUAL_HEIGHT / 2 - 60) * scaleY, 15 * scaleX, 120 * scaleY);
+        // Right goal
+        ctx.strokeRect((VIRTUAL_WIDTH - 25) * scaleX, (VIRTUAL_HEIGHT / 2 - 60) * scaleY, 15 * scaleX, 120 * scaleY);
+
       } else {
         // Cyberpunk Grid Background
         ctx.fillStyle = '#080410';
@@ -752,18 +782,18 @@ export default function GameCanvas({
       if (theme === 'soccer') {
         // Left Paddle: Red Soccer Team Goal Post
         ctx.fillStyle = '#ef4444';
-        ctx.fillRect(20 * scaleX, leftPaddle.y * scaleY, PADDLE_WIDTH * scaleX, PADDLE_HEIGHT * scaleY);
+        ctx.fillRect(25 * scaleX, leftPaddle.y * scaleY, PADDLE_WIDTH * scaleX, PADDLE_HEIGHT * scaleY);
         ctx.fillStyle = '#ffffff';
         for (let i = 4; i < PADDLE_HEIGHT; i += 16) {
-          ctx.fillRect(20 * scaleX, (leftPaddle.y + i) * scaleY, PADDLE_WIDTH * scaleX, 3 * scaleY);
+          ctx.fillRect(25 * scaleX, (leftPaddle.y + i) * scaleY, PADDLE_WIDTH * scaleX, 3 * scaleY);
         }
 
         // Right Paddle: Blue Soccer Team Goal Post
         ctx.fillStyle = '#3b82f6';
-        ctx.fillRect((VIRTUAL_WIDTH - 20 - PADDLE_WIDTH) * scaleX, rightPaddle.y * scaleY, PADDLE_WIDTH * scaleX, PADDLE_HEIGHT * scaleY);
+        ctx.fillRect((VIRTUAL_WIDTH - 25 - PADDLE_WIDTH) * scaleX, rightPaddle.y * scaleY, PADDLE_WIDTH * scaleX, PADDLE_HEIGHT * scaleY);
         ctx.fillStyle = '#ffffff';
         for (let i = 4; i < PADDLE_HEIGHT; i += 16) {
-          ctx.fillRect((VIRTUAL_WIDTH - 20 - PADDLE_WIDTH) * scaleX, (rightPaddle.y + i) * scaleY, PADDLE_WIDTH * scaleX, 3 * scaleY);
+          ctx.fillRect((VIRTUAL_WIDTH - 25 - PADDLE_WIDTH) * scaleX, (rightPaddle.y + i) * scaleY, PADDLE_WIDTH * scaleX, 3 * scaleY);
         }
 
       } else if (theme === 'neon') {
@@ -771,14 +801,22 @@ export default function GameCanvas({
         ctx.fillStyle = '#ff007f';
         ctx.shadowBlur = 15;
         ctx.shadowColor = '#ff007f';
-        ctx.fillRect(20 * scaleX, leftPaddle.y * scaleY, PADDLE_WIDTH * scaleX, PADDLE_HEIGHT * scaleY);
+        ctx.fillRect(25 * scaleX, leftPaddle.y * scaleY, PADDLE_WIDTH * scaleX, PADDLE_HEIGHT * scaleY);
 
         // Right Paddle: Neon Cyan Laser
         ctx.fillStyle = '#00f0ff';
         ctx.shadowBlur = 15;
         ctx.shadowColor = '#00f0ff';
-        ctx.fillRect((VIRTUAL_WIDTH - 20 - PADDLE_WIDTH) * scaleX, rightPaddle.y * scaleY, PADDLE_WIDTH * scaleX, PADDLE_HEIGHT * scaleY);
+        ctx.fillRect((VIRTUAL_WIDTH - 25 - PADDLE_WIDTH) * scaleX, rightPaddle.y * scaleY, PADDLE_WIDTH * scaleX, PADDLE_HEIGHT * scaleY);
 
+      } else if (theme === 'pro') {
+        // Left Paddle: Pro White
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(25 * scaleX, leftPaddle.y * scaleY, PADDLE_WIDTH * scaleX, PADDLE_HEIGHT * scaleY);
+
+        // Right Paddle: Pro White
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect((VIRTUAL_WIDTH - 25 - PADDLE_WIDTH) * scaleX, rightPaddle.y * scaleY, PADDLE_WIDTH * scaleX, PADDLE_HEIGHT * scaleY);
       } else {
         // Cyberpunk Segmented Paddles
         // Left Paddle: Cyber segmented orange
@@ -789,7 +827,7 @@ export default function GameCanvas({
         const segHeight = PADDLE_HEIGHT / segCount;
         for (let i = 0; i < segCount; i++) {
           ctx.fillRect(
-            20 * scaleX, 
+            25 * scaleX, 
             (leftPaddle.y + i * segHeight + 2) * scaleY, 
             PADDLE_WIDTH * scaleX, 
             (segHeight - 4) * scaleY
@@ -802,7 +840,7 @@ export default function GameCanvas({
         ctx.shadowColor = '#d946ef';
         for (let i = 0; i < segCount; i++) {
           ctx.fillRect(
-            (VIRTUAL_WIDTH - 20 - PADDLE_WIDTH) * scaleX, 
+            (VIRTUAL_WIDTH - 25 - PADDLE_WIDTH) * scaleX, 
             (rightPaddle.y + i * segHeight + 2) * scaleY, 
             PADDLE_WIDTH * scaleX, 
             (segHeight - 4) * scaleY
@@ -936,6 +974,7 @@ export default function GameCanvas({
     setScores({ p1: 0, p2: 0 });
     setWinner(null);
     setGameState('playing');
+    hasAwardedRef.current = false;
     leftPaddleRef.current.y = VIRTUAL_HEIGHT / 2 - PADDLE_HEIGHT / 2;
     rightPaddleRef.current.y = VIRTUAL_HEIGHT / 2 - PADDLE_HEIGHT / 2;
     resetLocalBall(Math.random() > 0.5 ? 1 : -1);
@@ -949,9 +988,12 @@ export default function GameCanvas({
     }
   };
 
+  const hasAwardedRef = useRef(false);
+
   // Trigger callback to host when game over state reached
   useEffect(() => {
-    if (gameState === 'gameover' && winner && onGameFinished) {
+    if (gameState === 'gameover' && winner && onGameFinished && !hasAwardedRef.current) {
+      hasAwardedRef.current = true;
       onGameFinished(winner, scores.p1, scores.p2);
     }
   }, [gameState, winner, onGameFinished]);
@@ -1106,6 +1148,23 @@ export default function GameCanvas({
               <p className="text-white/40 text-[10px] tracking-widest uppercase mb-6 leading-normal">
                 Final Score: <span className="text-white font-bold">{scores.p1}</span> - <span className="text-white font-bold">{scores.p2}</span>
               </p>
+
+              {mode !== 'local' && (
+                <div className="flex justify-center gap-4 mb-6">
+                  <div className="flex flex-col items-center p-3 bg-white/5 border border-white/10 rounded-sm w-24">
+                    <span className="text-[9px] uppercase tracking-widest text-white/50 mb-1">Points</span>
+                    <span className={`text-sm font-bold ${winner === 'p1' ? 'text-emerald-400' : 'text-red-400'}`}>
+                      {winner === 'p1' ? `+${totalRounds === 1 ? 10 : 20}` : '-5'}
+                    </span>
+                  </div>
+                  <div className="flex flex-col items-center p-3 bg-white/5 border border-white/10 rounded-sm w-24">
+                    <span className="text-[9px] uppercase tracking-widest text-white/50 mb-1">Diamonds</span>
+                    <span className={`text-sm font-bold ${winner === 'p1' ? 'text-cyan-400' : 'text-white/30'}`}>
+                      {winner === 'p1' ? '+1' : '+0'}
+                    </span>
+                  </div>
+                </div>
+              )}
 
               <div className="flex flex-col gap-2">
                 {mode !== 'online' ? (
