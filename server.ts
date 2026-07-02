@@ -217,21 +217,26 @@ async function startServer() {
             intervalId: null
           };
           rooms.set(roomId, room);
+          console.log(`Room created: ${roomId} by ${clientId}`);
           ws.send(JSON.stringify({ type: "ROOM_CREATED", payload: { roomId } }));
         }
         else if (type === "JOIN_ROOM") {
+          console.log(`Join request: ${payload.roomId} from ${clientId}`);
           const room = rooms.get(payload.roomId);
           if (!room) {
+            console.log(`Room not found: ${payload.roomId}`);
             ws.send(JSON.stringify({ type: "ERROR", payload: { message: "Room not found" } }));
             return;
           }
           if (room.p2 !== null) {
+            console.log(`Room full: ${payload.roomId}`);
             ws.send(JSON.stringify({ type: "ERROR", payload: { message: "Room full" } }));
             return;
           }
           room.p2 = clientId;
           room.p2Paddle.id = clientId;
           room.state = "ready";
+          console.log(`Joined room: ${room.id} by ${clientId}`);
           
           ws.send(JSON.stringify({ type: "JOINED_ROOM", payload: { roomId: room.id, role: "p2" } }));
           clients.get(room.p1)?.send(JSON.stringify({ type: "MATCH_FOUND", payload: { roomId: room.id, role: "p1" } }));
@@ -249,7 +254,10 @@ async function startServer() {
               foundRoom = room;
             }
           }
+          console.log(`READY received from ${clientId}. Room: ${foundRoom?.id}. P1Ready: ${foundRoom?.p1Ready}, P2Ready: ${foundRoom?.p2Ready}`);
+          
           if (foundRoom && foundRoom.p1Ready && foundRoom.p2Ready && foundRoom.state === "ready") {
+            console.log(`Starting room ${foundRoom.id}`);
             foundRoom.state = "playing";
             broadcastToRoom(foundRoom.id, "PHASE_CHANGED", { phase: "playing" });
             foundRoom.intervalId = setInterval(() => runGameTick(foundRoom!), 16);
