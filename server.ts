@@ -35,6 +35,7 @@ async function startServer() {
   const rooms = new Map<string, MatchRoom>();
   const clients = new Map<string, WebSocket>();
   let quickMatchQueue: string[] = [];
+  const clientRoomMap = new Map<string, string>();
 
   const WIDTH = 800;
   const HEIGHT = 450;
@@ -187,6 +188,8 @@ async function startServer() {
             
             resetBall(room.ball, Math.random() > 0.5 ? 1 : -1);
             rooms.set(roomId, room);
+            clientRoomMap.set(opponentId, roomId);
+            clientRoomMap.set(clientId, roomId);
 
             clients.get(opponentId)?.send(JSON.stringify({ type: "MATCH_FOUND", payload: { roomId, role: "p1" } }));
             ws.send(JSON.stringify({ type: "MATCH_FOUND", payload: { roomId, role: "p2" } }));
@@ -217,6 +220,7 @@ async function startServer() {
             intervalId: null
           };
           rooms.set(roomId, room);
+          clientRoomMap.set(clientId, roomId);
           console.log(`Room created: ${roomId} by ${clientId}`);
           ws.send(JSON.stringify({ type: "ROOM_CREATED", payload: { roomId } }));
         }
@@ -236,6 +240,7 @@ async function startServer() {
           room.p2 = clientId;
           room.p2Paddle.id = clientId;
           room.state = "playing";
+          clientRoomMap.set(clientId, room.id);
           console.log(`Joined room: ${room.id} by ${clientId}. Starting game automatically.`);
           
           ws.send(JSON.stringify({ type: "JOINED_ROOM", payload: { roomId: room.id, role: "p2" } }));
@@ -246,13 +251,15 @@ async function startServer() {
         }
         else if (type === "READY") {
           let foundRoom: MatchRoom | undefined;
-          for (const room of rooms.values()) {
-            if (room.p1 === clientId) {
-              room.p1Ready = true;
-              foundRoom = room;
-            } else if (room.p2 === clientId) {
-              room.p2Ready = true;
-              foundRoom = room;
+          const rId = clientRoomMap.get(clientId);
+          if (rId) {
+            foundRoom = rooms.get(rId);
+            if (foundRoom) {
+              if (foundRoom.p1 === clientId) {
+                foundRoom.p1Ready = true;
+              } else if (foundRoom.p2 === clientId) {
+                foundRoom.p2Ready = true;
+              }
             }
           }
           console.log(`READY received from ${clientId}. Room: ${foundRoom?.id}. P1Ready: ${foundRoom?.p1Ready}, P2Ready: ${foundRoom?.p2Ready}`);
@@ -265,11 +272,15 @@ async function startServer() {
           }
         }
         else if (type === "PADDLE_MOVE") {
-          for (const room of rooms.values()) {
-            if (room.p1 === clientId) {
-              room.p1Paddle.y = Math.max(0, Math.min(HEIGHT - PADDLE_HEIGHT, payload.y));
-            } else if (room.p2 === clientId) {
-              room.p2Paddle.y = Math.max(0, Math.min(HEIGHT - PADDLE_HEIGHT, payload.y));
+          const rId = clientRoomMap.get(clientId);
+          if (rId) {
+            const room = rooms.get(rId);
+            if (room) {
+              if (room.p1 === clientId) {
+                room.p1Paddle.y = Math.max(0, Math.min(HEIGHT - PADDLE_HEIGHT, payload.y));
+              } else if (room.p2 === clientId) {
+                room.p2Paddle.y = Math.max(0, Math.min(HEIGHT - PADDLE_HEIGHT, payload.y));
+              }
             }
           }
         }
@@ -281,7 +292,8 @@ async function startServer() {
             if (room.p1 === oldClientId || room.p2 === oldClientId) {
               // Update client mapping
               clients.set(oldClientId, ws);
-              // We don't delete the new clientId, just map the old one to the new ws
+              clientRoomMap.set(clientId, roomId);
+              clientRoomMap.set(oldClientId, roomId);
               
               if (room.state === "paused") {
                 room.state = "playing";
@@ -293,25 +305,27 @@ async function startServer() {
         }
     
         else if (type === "CHAT") {
-          for (const room of rooms.values()) {
-            if (room.p1 === clientId || room.p2 === clientId) {
-              broadcastToRoom(room.id, "CHAT", payload);
-              break;
-            }
+          const rId = clientRoomMap.get(clientId);
+          if (rId) {
+            broadcastToRoom(rId, "CHAT", payload);
           }
         }
         else if (type === "PING") {
           ws.send(JSON.stringify({ type: "PONG", payload: { t: payload?.t || Date.now() } }));
         }
-    else if (type === "LEAVE_ROOM") {
-          for (const [roomId, room] of rooms.entries()) {
-            if (room.p1 === clientId || room.p2 === clientId) {
+        else if (type === "LEAVE_ROOM") {
+          const rId = clientRoomMap.get(clientId);
+          if (rId) {
+            const room = rooms.get(rId);
+            if (room) {
               if (room.intervalId) clearInterval(room.intervalId);
               const oppId = room.p1 === clientId ? room.p2 : room.p1;
               if (oppId) {
                 clients.get(oppId)?.send(JSON.stringify({ type: "PHASE_CHANGED", payload: { phase: "paused", winner: null } }));
+                clientRoomMap.delete(oppId);
               }
-              rooms.delete(roomId);
+              clientRoomMap.delete(clientId);
+              rooms.delete(rId);
             }
           }
         }
@@ -325,16 +339,32 @@ async function startServer() {
       clients.delete(clientId);
       quickMatchQueue = quickMatchQueue.filter(id => id !== clientId);
 
-      for (const [roomId, room] of rooms.entries()) {
-        if (room.p1 === clientId || room.p2 === clientId) {
-          if (room.intervalId) clearInterval(room.intervalId);
+      const rId = clientRoomMap.get(clientId);
+      if (rId) {
+        const room = rooms.get(rId);
+        if (room) {
+          if (room.intervalId) {
+            clearInterval(room.intervalId);
+            room.intervalId = null;
+          }
           const opponentId = room.p1 === clientId ? room.p2 : room.p1;
           if (opponentId) {
              clients.get(opponentId)?.send(JSON.stringify({ type: "PEER_DISCONNECTED", payload: { graceMs: 5000 } }));
              clients.get(opponentId)?.send(JSON.stringify({ type: "PHASE_CHANGED", payload: { phase: "paused" } }));
           }
           room.state = "paused";
-          // rooms.delete(roomId);
+          
+          // Clean up room after 15 seconds if reconnect is not established
+          setTimeout(() => {
+            const currentRoom = rooms.get(rId);
+            if (currentRoom && currentRoom.state === "paused") {
+              if (currentRoom.p1) clientRoomMap.delete(currentRoom.p1);
+              if (currentRoom.p2) clientRoomMap.delete(currentRoom.p2);
+              if (currentRoom.intervalId) clearInterval(currentRoom.intervalId);
+              rooms.delete(rId);
+              console.log(`Cleaned up stale paused room: ${rId}`);
+            }
+          }, 15000);
         }
       }
     });

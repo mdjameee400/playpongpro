@@ -5,6 +5,7 @@ import { Award, RotateCcw, Volume2, VolumeX, Pause, Play, Home } from 'lucide-re
 import { getTeamFlag } from './CupTournament';
 
 interface GameCanvasProps {
+  key?: React.Key;
   mode: GameMode;
   theme: GameTheme;
   difficulty: AIDifficulty;
@@ -32,7 +33,7 @@ const PADDLE_WIDTH = 15;
 const BALL_RADIUS = 8;
 const INITIAL_BALL_SPEED = 5.5;
 const MAX_BALL_SPEED = 14;
-const PADDLE_SPEED = 6.5;
+const PADDLE_SPEED = 9.5;
 const WINNING_SCORE = 7;
 
 export default function GameCanvas({
@@ -232,7 +233,6 @@ export default function GameCanvas({
 
     const updatePhysics = (dt: number) => {
       if (gameState !== 'playing') return;
-      if (mode === 'online') return;
 
       const ball = ballRef.current;
       const leftPaddle = leftPaddleRef.current;
@@ -443,19 +443,37 @@ export default function GameCanvas({
       // Sync authoritative positions with interpolation
       const lerp = (a: number, b: number, n: number) => (1 - n) * a + n * b;
       
-      ballRef.current.x = lerp(ballRef.current.x, data.ball.x, 0.5);
-      ballRef.current.y = lerp(ballRef.current.y, data.ball.y, 0.5);
+      const dx = data.ball.x - ballRef.current.x;
+      const dy = data.ball.y - ballRef.current.y;
+      const dist = Math.sqrt(dx * dx + dy * dy);
+      
+      if (dist > 100) {
+        ballRef.current.x = data.ball.x;
+        ballRef.current.y = data.ball.y;
+      } else {
+        ballRef.current.x = lerp(ballRef.current.x, data.ball.x, 0.35);
+        ballRef.current.y = lerp(ballRef.current.y, data.ball.y, 0.35);
+      }
       ballRef.current.vx = data.ball.vx;
       ballRef.current.vy = data.ball.vy;
       
-      // Update trail
-      ballTrailRef.current.push({ x: data.ball.x, y: data.ball.y });
-      if (ballTrailRef.current.length > 8) {
-        ballTrailRef.current.shift();
+      // Local paddle authority with server reconciliation (prevents self-paddles snapping back/glitching)
+      if (role === 'p1') {
+        const diffY = Math.abs(leftPaddleRef.current.y - data.leftPaddleY);
+        if (diffY > 25) {
+          leftPaddleRef.current.y = data.leftPaddleY;
+        }
+        rightPaddleRef.current.y = lerp(rightPaddleRef.current.y, data.rightPaddleY, 0.25);
+      } else if (role === 'p2') {
+        const diffY = Math.abs(rightPaddleRef.current.y - data.rightPaddleY);
+        if (diffY > 25) {
+          rightPaddleRef.current.y = data.rightPaddleY;
+        }
+        leftPaddleRef.current.y = lerp(leftPaddleRef.current.y, data.leftPaddleY, 0.25);
+      } else {
+        leftPaddleRef.current.y = lerp(leftPaddleRef.current.y, data.leftPaddleY, 0.25);
+        rightPaddleRef.current.y = lerp(rightPaddleRef.current.y, data.rightPaddleY, 0.25);
       }
-
-      leftPaddleRef.current.y = lerp(leftPaddleRef.current.y, data.leftPaddleY, 0.3);
-      rightPaddleRef.current.y = lerp(rightPaddleRef.current.y, data.rightPaddleY, 0.3);
       
       // Score update
       if (scores.p1 !== data.p1Score || scores.p2 !== data.p2Score) {
@@ -487,7 +505,7 @@ export default function GameCanvas({
       multiplayer.off('GAME_STATE', handleGameState);
       multiplayer.off('PHASE_CHANGED', handlePhaseChanged);
     };
-  }, [mode, roomId, scores.p1, scores.p2, gameState]);
+  }, [mode, roomId, scores.p1, scores.p2, gameState, role]);
 
   // Handle local keys and emit paddle moves online
   useEffect(() => {
@@ -531,6 +549,28 @@ export default function GameCanvas({
     const render = () => {
       // Clear with responsive bounding
       ctx.clearRect(0, 0, canvas.width, canvas.height);
+      
+      // Client-side prediction for online mode
+      if (mode === 'online' && gameState === 'playing') {
+        const ball = ballRef.current;
+        ball.x += ball.vx;
+        ball.y += ball.vy;
+
+        // Bounce ball top/bottom walls locally to prevent visual jitter
+        if (ball.y - BALL_RADIUS <= 0) {
+          ball.y = BALL_RADIUS;
+          ball.vy = -ball.vy;
+        } else if (ball.y + BALL_RADIUS >= VIRTUAL_HEIGHT) {
+          ball.y = VIRTUAL_HEIGHT - BALL_RADIUS;
+          ball.vy = -ball.vy;
+        }
+
+        // Add to trail locally for extra butter smoothness
+        ballTrailRef.current.push({ x: ball.x, y: ball.y });
+        if (ballTrailRef.current.length > 8) {
+          ballTrailRef.current.shift();
+        }
+      }
       
       // Setup relative sizing multipliers (800x450 coordinate mapping)
       const scaleX = canvas.width / VIRTUAL_WIDTH;
@@ -874,7 +914,7 @@ export default function GameCanvas({
 
     animId = requestAnimationFrame(render);
     return () => cancelAnimationFrame(animId);
-  }, [theme]);
+  }, [theme, mode, gameState]);
 
   // Handle Resize beautifully on viewport frame update
   useEffect(() => {
@@ -1165,7 +1205,7 @@ export default function GameCanvas({
               <p className="text-[10px] tracking-wider text-white/40 mb-6 leading-relaxed">
                 {roomPhase === 'lobby' ? 'The game will begin once an opponent connects.' : roomPhase === 'ready' ? 'Press ready to begin the match.' : 'Get ready for kickoff...'}
               </p>
-              {roomPhase === 'ready' && role !== 'spectator' && (
+              {roomPhase === 'ready' && role !== null && (
                 <button
                   onClick={() => multiplayer.send('READY')}
                   className="px-6 py-2.5 bg-white text-black font-bold text-[10px] uppercase tracking-[0.15em] rounded-sm transition cursor-pointer"
@@ -1232,22 +1272,32 @@ export default function GameCanvas({
                 Final Score: <span className="text-white font-bold">{scores.p1}</span> - <span className="text-white font-bold">{scores.p2}</span>
               </p>
 
-              {mode !== 'local' && (
-                <div className="flex justify-center gap-4 mb-6">
-                  <div className="flex flex-col items-center p-3 bg-white/5 border border-white/10 rounded-sm w-24">
-                    <span className="text-[9px] uppercase tracking-widest text-white/50 mb-1">Points</span>
-                    <span className={`text-sm font-bold ${winner === 'p1' ? 'text-emerald-400' : 'text-red-400'}`}>
-                      {winner === 'p1' ? `+${totalRounds === 1 ? 10 : 20}` : '-5'}
-                    </span>
+              {(() => {
+                const isLocalUserWinner = mode === 'online' ? (role === winner) : (winner === 'p1');
+                const pointsDiff = mode === 'online' 
+                  ? (isLocalUserWinner ? 15 : -5) 
+                  : (isLocalUserWinner ? (totalRounds === 1 ? 10 : 20) : -5);
+                const diamondsDiff = mode === 'online'
+                  ? (isLocalUserWinner ? 2 : 0)
+                  : (isLocalUserWinner ? 1 : 0);
+
+                return mode !== 'local' ? (
+                  <div className="flex justify-center gap-4 mb-6">
+                    <div className="flex flex-col items-center p-3 bg-white/5 border border-white/10 rounded-sm w-24">
+                      <span className="text-[9px] uppercase tracking-widest text-white/50 mb-1">Points</span>
+                      <span className={`text-sm font-bold ${pointsDiff > 0 ? 'text-emerald-400' : 'text-red-400'}`}>
+                        {pointsDiff > 0 ? `+${pointsDiff}` : pointsDiff}
+                      </span>
+                    </div>
+                    <div className="flex flex-col items-center p-3 bg-white/5 border border-white/10 rounded-sm w-24">
+                      <span className="text-[9px] uppercase tracking-widest text-white/50 mb-1">Diamonds</span>
+                      <span className={`text-sm font-bold ${diamondsDiff > 0 ? 'text-cyan-400' : 'text-white/30'}`}>
+                        +{diamondsDiff}
+                      </span>
+                    </div>
                   </div>
-                  <div className="flex flex-col items-center p-3 bg-white/5 border border-white/10 rounded-sm w-24">
-                    <span className="text-[9px] uppercase tracking-widest text-white/50 mb-1">Diamonds</span>
-                    <span className={`text-sm font-bold ${winner === 'p1' ? 'text-cyan-400' : 'text-white/30'}`}>
-                      {winner === 'p1' ? '+1' : '+0'}
-                    </span>
-                  </div>
-                </div>
-              )}
+                ) : null;
+              })()}
 
               <div className="flex flex-col gap-2">
                 {mode !== 'online' ? (

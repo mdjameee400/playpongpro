@@ -452,6 +452,20 @@ export default function App() {
         groupStandings: nextStandings
       });
 
+    } else if (selectedMode === 'online') {
+      const isUserWin = (role === 'p1' && winner === 'p1') || (role === 'p2' && winner === 'p2');
+      const coinsGained = isUserWin ? 15 : 5;
+      const diamondsGained = isUserWin ? 2 : 0;
+      let pointsGained = isUserWin ? 15 : -5;
+
+      setUserProfile(prev => ({
+        ...prev,
+        coins: prev.coins + coinsGained,
+        diamonds: Math.max(0, prev.diamonds + diamondsGained),
+        points: Math.max(0, prev.points + pointsGained),
+        winCount: prev.winCount + (isUserWin ? 1 : 0),
+        lossCount: prev.lossCount + (isUserWin ? 0 : 1)
+      }));
     } else if (selectedMode !== 'online') {
       // General match rewards calculation
       const isUserWin = winner === 'p1';
