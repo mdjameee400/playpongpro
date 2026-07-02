@@ -26,6 +26,8 @@ export interface UserProfile {
   selectedColor: string;
   winCount: number;
   lossCount: number;
+  hasReset1?: boolean;
+  hasReset2?: boolean;
 }
 
 export interface DashboardColor {

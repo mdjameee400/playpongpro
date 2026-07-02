@@ -10,7 +10,7 @@ interface ThemeSelectorProps {
 }
 
 export default function ThemeSelector({ selectedTheme, onSelectTheme, userProfile, onUpdateProfile }: ThemeSelectorProps) {
-  const themes: { id: GameTheme; name: string; desc: string; icon: any; color: string; bg: string; borderColor: string; priceCoins?: number }[] = [
+  const themes: { id: GameTheme; name: string; desc: string; icon: any; color: string; bg: string; borderColor: string; priceCoins?: number; sticker?: string }[] = [
     {
       id: 'soccer',
       name: 'Retro Soccer',
@@ -34,9 +34,11 @@ export default function ThemeSelector({ selectedTheme, onSelectTheme, userProfil
       name: 'Cyberpunk Grid',
       desc: 'Monochrome coordinates grid, glowing horizon lines & sharp collision crosshairs.',
       icon: Eye,
-      color: 'text-white/60',
-      bg: 'bg-white/5 hover:bg-white/10',
-      borderColor: 'border-white/10'
+      color: 'text-fuchsia-400/60',
+      bg: 'bg-fuchsia-500/5 hover:bg-fuchsia-500/10',
+      borderColor: 'border-fuchsia-500/20',
+      priceCoins: 100,
+      sticker: '🔥 HOT'
     },
     {
       id: 'pro',
@@ -46,7 +48,8 @@ export default function ThemeSelector({ selectedTheme, onSelectTheme, userProfil
       color: 'text-yellow-500/60',
       bg: 'bg-yellow-500/5 hover:bg-yellow-500/10',
       borderColor: 'border-yellow-500/20',
-      priceCoins: 2000
+      priceCoins: 2000,
+      sticker: '✨ PREMIUM'
     }
   ];
 
@@ -90,6 +93,13 @@ export default function ThemeSelector({ selectedTheme, onSelectTheme, userProfil
               <div className="flex items-center gap-2 mb-2">
                 <Icon className={`w-4 h-4 ${isSelected ? 'text-black' : theme.color}`} />
                 <span className={`font-bold text-xs uppercase tracking-wider ${isSelected ? 'text-black' : 'text-white'}`}>{theme.name}</span>
+                {theme.sticker && (
+                  <span className={`text-[8px] font-bold px-1.5 py-0.5 rounded-sm ml-1 animate-pulse ${
+                    isSelected ? 'bg-black text-white' : 'bg-white/10 text-white/90'
+                  }`}>
+                    {theme.sticker}
+                  </span>
+                )}
                 {!isUnlocked && <Lock className="w-3 h-3 ml-auto text-white/40" />}
               </div>
               <p className={`text-[10px] leading-relaxed ${isSelected ? 'text-black/70' : 'text-white/40'}`}>
