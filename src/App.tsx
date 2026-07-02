@@ -47,17 +47,33 @@ export default function App() {
         if (parsed.name && typeof parsed.coins === 'number') {
           if (!parsed.unlockedThemes) {
             parsed.unlockedThemes = ['soccer', 'neon'];
-          } else {
-            // Force lock for testing purposes, removing if present unless they legitimately unlocked it.
-            // Actually, we'll let it persist, but if they want it locked they might clear cache.
-            // To ensure they see it locked right now, let's reset it if hasReset2 is false.
           }
+          if (!parsed.unlockedColors) {
+            parsed.unlockedColors = ['default', 'amber'];
+          }
+          if (typeof parsed.diamonds !== 'number') {
+            parsed.diamonds = 0;
+          }
+          if (typeof parsed.points !== 'number') {
+            parsed.points = 0;
+          }
+          if (!parsed.selectedColor) {
+            parsed.selectedColor = 'default';
+          }
+          if (typeof parsed.winCount !== 'number') {
+            parsed.winCount = 0;
+          }
+          if (typeof parsed.lossCount !== 'number') {
+            parsed.lossCount = 0;
+          }
+          
           // Force reset coins/diamonds/points as requested
           if (!parsed.hasReset1 || !parsed.hasReset2) {
             parsed.coins = 0;
             parsed.diamonds = 0;
             parsed.points = 0;
             parsed.unlockedThemes = ['soccer', 'neon'];
+            parsed.unlockedColors = ['default', 'amber'];
             parsed.hasReset1 = true;
             parsed.hasReset2 = true;
             localStorage.setItem('pong_pro_user_profile', JSON.stringify(parsed));
