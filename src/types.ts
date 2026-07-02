@@ -101,3 +101,24 @@ export interface NetworkPayload {
   state: 'playing' | 'gameover';
   winner: 'p1' | 'p2' | null;
 }
+
+export type RoomPhase = 'lobby' | 'ready' | 'countdown' | 'playing' | 'paused' | 'gameover';
+export type Side = 'left' | 'right' | 'spectator';
+export type Role = 'p1' | 'p2' | 'spectator';
+
+export interface RoomSettings {
+  maxScore: number;
+  paddleSpeed: number;
+  ballSpeed: number;
+}
+
+export interface GameStateSnapshot {
+  ball: Ball;
+  leftPaddleY: number;
+  rightPaddleY: number;
+  p1Score: number;
+  p2Score: number;
+  state: 'playing' | 'gameover';
+  winner: 'p1' | 'p2' | null;
+  serverTime: number;
+}

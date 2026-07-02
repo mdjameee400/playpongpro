@@ -1,68 +1,78 @@
-import React, { useState } from 'react';
-import { Socket } from 'socket.io-client';
+import React, { useState, useEffect } from 'react';
 import { Users, Globe, Key, AlertCircle, ArrowLeft, Loader2, ArrowRight } from 'lucide-react';
 import { soundEngine } from '../utils/soundEngine';
+import { multiplayer } from '../utils/multiplayer';
 
 interface OnlineLobbyProps {
-  socket: Socket | null;
-  socketConnected: boolean;
-  onJoinQuickMatch: () => void;
-  onCreateCustomRoom: () => void;
-  onJoinCustomRoom: (code: string) => void;
   onBack: () => void;
+  onMatchFound?: (data: any) => void;
 }
 
 export default function OnlineLobby({
-  socket,
-  socketConnected,
-  onJoinQuickMatch,
-  onCreateCustomRoom,
-  onJoinCustomRoom,
   onBack,
+  onMatchFound
 }: OnlineLobbyProps) {
   const [roomCodeInput, setRoomCodeInput] = useState('');
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [lobbyState, setLobbyState] = useState<'options' | 'searching' | 'waiting_custom' | 'joining_custom'>('options');
   const [createdRoomCode, setCreatedRoomCode] = useState<string | null>(null);
+  const [isConnected, setIsConnected] = useState(false);
+  const [isReconnecting, setIsReconnecting] = useState(false);
 
-  // Setup Socket Listeners specifically for Lobby
-  React.useEffect(() => {
-    if (!socket) return;
+  useEffect(() => {
+    multiplayer.connect().then(() => {
+      setIsConnected(true);
+    }).catch(err => {
+      setErrorMessage(err.message);
+    });
 
-    const handleWaitingForMatch = () => {
+    const handleQueued = () => {
       setLobbyState('searching');
     };
 
-    const handleCustomRoomCreated = (data: { roomCode: string }) => {
-      setCreatedRoomCode(data.roomCode);
+    const handleRoomCreated = (data: { roomId: string }) => {
+      setCreatedRoomCode(data.roomId);
       setLobbyState('waiting_custom');
+    };
+
+    const handleMatchFound = (data: any) => {
+      if (onMatchFound) onMatchFound(data);
     };
 
     const handleError = (data: { message: string }) => {
       setErrorMessage(data.message);
-      // Reset back to options if error occurs
       setLobbyState('options');
     };
 
-    socket.on('waiting_for_match', handleWaitingForMatch);
-    socket.on('custom_room_created', handleCustomRoomCreated);
-    socket.on('error_message', handleError);
+    const handlePeerDisconnected = (data: { graceMs: number }) => {
+      setIsReconnecting(true);
+    };
+
+    multiplayer.on('QUEUED', handleQueued);
+    multiplayer.on('ROOM_CREATED', handleRoomCreated);
+    multiplayer.on('MATCH_FOUND', handleMatchFound);
+    multiplayer.on('JOINED_ROOM', handleMatchFound);
+    multiplayer.on('ERROR', handleError);
+    multiplayer.on('PEER_DISCONNECTED', handlePeerDisconnected);
 
     return () => {
-      socket.off('waiting_for_match', handleWaitingForMatch);
-      socket.off('custom_room_created', handleCustomRoomCreated);
-      socket.off('error_message', handleError);
+      multiplayer.off('QUEUED', handleQueued);
+      multiplayer.off('ROOM_CREATED', handleRoomCreated);
+      multiplayer.off('MATCH_FOUND', handleMatchFound);
+      multiplayer.off('JOINED_ROOM', handleMatchFound);
+      multiplayer.off('ERROR', handleError);
+      multiplayer.off('PEER_DISCONNECTED', handlePeerDisconnected);
     };
-  }, [socket]);
+  }, [onMatchFound]);
 
   const handleStartQuickMatch = () => {
     setErrorMessage(null);
-    onJoinQuickMatch();
+    multiplayer.send('FIND_MATCH', { settings: { maxScore: 7, paddleSpeed: 6.5, ballSpeed: 5.5 } });
   };
 
   const handleCreateRoom = () => {
     setErrorMessage(null);
-    onCreateCustomRoom();
+    multiplayer.send('CREATE_ROOM', { settings: { maxScore: 7, paddleSpeed: 6.5, ballSpeed: 5.5 } });
   };
 
   const handleJoinRoomSubmit = (e: React.FormEvent) => {
@@ -73,11 +83,11 @@ export default function OnlineLobby({
       setErrorMessage('Please enter a valid room code.');
       return;
     }
-    onJoinCustomRoom(cleanedCode);
+    multiplayer.send('JOIN_ROOM', { roomId: cleanedCode });
   };
 
   // If connection is dropped or not ready
-  if (!socketConnected) {
+  if (!isConnected) {
     return (
       <div className="flex flex-col items-center justify-center p-8 bg-[#111113]/80 border border-white/5 rounded-sm max-w-md w-full mx-auto text-center shadow-2xl backdrop-blur-md">
         <Loader2 className="w-8 h-8 text-white animate-spin mb-4" />

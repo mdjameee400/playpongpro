@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { GameTheme, AIDifficulty, GameMode, Ball, Paddle } from '../types';
-import { Socket } from 'socket.io-client';
+import { GameTheme, AIDifficulty, GameMode, Ball, Paddle, GameStateSnapshot, RoomPhase } from '../types';
+import { multiplayer } from '../utils/multiplayer';
 import { Award, RotateCcw, Volume2, VolumeX, Pause, Play, Home } from 'lucide-react';
 import { getTeamFlag } from './CupTournament';
 
@@ -8,7 +8,6 @@ interface GameCanvasProps {
   mode: GameMode;
   theme: GameTheme;
   difficulty: AIDifficulty;
-  socket: Socket | null;
   roomId: string | null;
   role: 'p1' | 'p2' | null;
   p1ScoreOnline: number;
@@ -40,7 +39,6 @@ export default function GameCanvas({
   mode,
   theme,
   difficulty,
-  socket,
   roomId,
   role,
   p1ScoreOnline,
@@ -64,6 +62,7 @@ export default function GameCanvas({
 
   // Local state for single player / local 2P
   const [gameState, setGameState] = useState<'playing' | 'paused' | 'gameover'>('playing');
+  const [roomPhase, setRoomPhase] = useState<RoomPhase | null>(null);
   const [scores, setScores] = useState({ p1: 0, p2: 0 });
   const [winner, setWinner] = useState<'p1' | 'p2' | null>(null);
 
@@ -233,6 +232,7 @@ export default function GameCanvas({
 
     const updatePhysics = (dt: number) => {
       if (gameState !== 'playing') return;
+      if (mode === 'online') return;
 
       const ball = ballRef.current;
       const leftPaddle = leftPaddleRef.current;
@@ -434,13 +434,9 @@ export default function GameCanvas({
 
   // Online Socket Packet Receiver
   useEffect(() => {
-    if (mode !== 'online' || !socket || !roomId) return;
+    if (mode !== 'online' || !roomId) return;
 
-    const handleStateUpdate = (data: {
-      ball: { x: number; y: number; vx: number; vy: number };
-      leftPaddleY: number;
-      rightPaddleY: number;
-    }) => {
+    const handleGameState = (data: GameStateSnapshot) => {
       // Sync authoritative positions
       ballRef.current.x = data.ball.x;
       ballRef.current.y = data.ball.y;
@@ -455,37 +451,42 @@ export default function GameCanvas({
 
       leftPaddleRef.current.y = data.leftPaddleY;
       rightPaddleRef.current.y = data.rightPaddleY;
+      
+      // Score update
+      if (scores.p1 !== data.p1Score || scores.p2 !== data.p2Score) {
+        playSound('score');
+        setScores({ p1: data.p1Score, p2: data.p2Score });
+      }
     };
 
-    const handleScoreUpdate = (data: { p1: number; p2: number }) => {
-      playSound('score');
-      setScores({ p1: data.p1, p2: data.p2 });
+    const handlePhaseChanged = (data: { phase: RoomPhase; winner?: 'p1' | 'p2' }) => {
+      setRoomPhase(data.phase);
+      if (data.phase === 'gameover' && data.winner) {
+        playSound('win');
+        setWinner(data.winner);
+        setGameState('gameover');
+      } else if (data.phase === 'paused') {
+        setGameState('paused');
+      } else if (data.phase === 'playing') {
+        setGameState('playing');
+      }
     };
 
-    const handleGameOver = (data: { winner: 'p1' | 'p2'; score: { p1: number; p2: number } }) => {
-      playSound('win');
-      setScores(data.score);
-      setWinner(data.winner);
-      setGameState('gameover');
-    };
-
-    socket.on('state_update', handleStateUpdate);
-    socket.on('score_update', handleScoreUpdate);
-    socket.on('game_over', handleGameOver);
+    multiplayer.on('GAME_STATE', handleGameState);
+    multiplayer.on('PHASE_CHANGED', handlePhaseChanged);
 
     // Initial server serve direction setup
     resetLocalBall(1);
 
     return () => {
-      socket.off('state_update', handleStateUpdate);
-      socket.off('score_update', handleScoreUpdate);
-      socket.off('game_over', handleGameOver);
+      multiplayer.off('GAME_STATE', handleGameState);
+      multiplayer.off('PHASE_CHANGED', handlePhaseChanged);
     };
-  }, [mode, socket, roomId]);
+  }, [mode, roomId, scores.p1, scores.p2, gameState]);
 
   // Handle local keys and emit paddle moves online
   useEffect(() => {
-    if (mode !== 'online' || !socket || !roomId || !role) return;
+    if (mode !== 'online' || !roomId || !role) return;
 
     const interval = setInterval(() => {
       const leftPaddle = leftPaddleRef.current;
@@ -506,19 +507,12 @@ export default function GameCanvas({
         targetY = Math.max(0, Math.min(VIRTUAL_HEIGHT - PADDLE_HEIGHT, touchY - PADDLE_HEIGHT / 2));
       }
 
-      // Update locally immediately for zero-delay response
-      if (role === 'p1') {
-        leftPaddle.y = targetY;
-      } else {
-        rightPaddle.y = targetY;
-      }
-
       // Send to server
-      socket.emit('paddle_move', { roomId, role, y: targetY });
+      multiplayer.send('PADDLE_MOVE', { y: targetY });
     }, 16); // 60hz input capture
 
     return () => clearInterval(interval);
-  }, [mode, socket, roomId, role]);
+  }, [mode, roomId, role]);
 
   // Main Canvas Painter (Theme engine, visual particle updater, grid layout)
   useEffect(() => {
@@ -919,10 +913,17 @@ export default function GameCanvas({
       const relX = t.clientX - rect.left;
       const relY = (t.clientY - rect.top) * scaleY;
 
-      if (relX < rect.width / 2) {
-        touchLeftYRef.current = relY;
+      if (mode === 'local') {
+        if (relX < rect.width / 2) {
+          touchLeftYRef.current = relY;
+        } else {
+          touchRightYRef.current = relY;
+        }
+      } else if (mode === 'online') {
+        if (role === 'p1') touchLeftYRef.current = relY;
+        else if (role === 'p2') touchRightYRef.current = relY;
       } else {
-        touchRightYRef.current = relY;
+        touchLeftYRef.current = relY;
       }
     }
   };
@@ -938,41 +939,58 @@ export default function GameCanvas({
       const relX = t.clientX - rect.left;
       const relY = (t.clientY - rect.top) * scaleY;
 
-      if (relX < rect.width / 2) {
-        touchLeftYRef.current = relY;
+      if (mode === 'local') {
+        if (relX < rect.width / 2) {
+          touchLeftYRef.current = relY;
+        } else {
+          touchRightYRef.current = relY;
+        }
+      } else if (mode === 'online') {
+        if (role === 'p1') touchLeftYRef.current = relY;
+        else if (role === 'p2') touchRightYRef.current = relY;
       } else {
-        touchRightYRef.current = relY;
+        touchLeftYRef.current = relY;
       }
     }
   };
 
-  const handleMouseMove = (e: React.MouseEvent<HTMLDivElement>) => {
-    if (controlType !== 'mouse') return;
-    const canvas = canvasRef.current;
-    if (!canvas) return;
-    const rect = canvas.getBoundingClientRect();
-    const scaleY = VIRTUAL_HEIGHT / rect.height;
-    const relX = e.clientX - rect.left;
-    const relY = (e.clientY - rect.top) * scaleY;
-    
-    // In local mode, left half controls P1, right half controls P2.
-    // In other modes, mouse anywhere controls P1.
-    if (mode === 'local') {
-      if (relX < rect.width / 2) {
-        touchLeftYRef.current = relY;
-      } else {
-        touchRightYRef.current = relY;
-      }
-    } else {
-      touchLeftYRef.current = relY;
-    }
-  };
+  // Global Mouse Move Handler for smooth gameplay even outside canvas bounds
+  useEffect(() => {
+    if (controlType !== 'mouse' || gameState !== 'playing') return;
 
-  const handleMouseLeave = () => {
-    if (controlType !== 'mouse') return;
-    touchLeftYRef.current = null;
-    touchRightYRef.current = null;
-  };
+    const handleGlobalMouseMove = (e: MouseEvent) => {
+      const canvas = canvasRef.current;
+      if (!canvas) return;
+      const rect = canvas.getBoundingClientRect();
+      const scaleY = VIRTUAL_HEIGHT / rect.height;
+      const relX = e.clientX - rect.left;
+      
+      // Clamp Y to canvas virtual bounds so the paddle doesn't go off-screen
+      // but we allow tracking outside the physical boundaries.
+      let relY = (e.clientY - rect.top) * scaleY;
+      relY = Math.max(0, Math.min(VIRTUAL_HEIGHT, relY));
+
+      if (mode === 'local') {
+        if (relX < rect.width / 2) {
+          touchLeftYRef.current = relY;
+        } else {
+          touchRightYRef.current = relY;
+        }
+      } else if (mode === 'online') {
+        if (role === 'p1') {
+          touchLeftYRef.current = relY;
+        } else if (role === 'p2') {
+          touchRightYRef.current = relY;
+        }
+      } else {
+        // AI mode, player is always left paddle
+        touchLeftYRef.current = relY;
+      }
+    };
+
+    window.addEventListener('mousemove', handleGlobalMouseMove);
+    return () => window.removeEventListener('mousemove', handleGlobalMouseMove);
+  }, [controlType, gameState, mode]);
 
   const handleTouchEnd = (e: React.TouchEvent<HTMLDivElement>) => {
     // If no fingers active, clear
@@ -1031,7 +1049,7 @@ export default function GameCanvas({
   return (
     <div className="flex flex-col items-center justify-center w-full h-full max-w-5xl mx-auto px-2 md:px-4">
       {/* HUD Bar containing Score and Controllers */}
-      <div className="flex items-center justify-between w-full bg-[#111113]/85 border-b border-white/5 rounded-t-sm px-4 py-3.5 shadow-lg select-none relative z-20">
+      <div className="flex items-center justify-between w-full bg-[#111113]/85 border-b border-white/5 rounded-t-sm px-4 py-3.5 shadow-lg select-none relative z-20 cursor-custom">
         {/* Left Side: Score & Player Labels */}
         <div className="flex flex-col">
           <div className="flex items-center gap-5">
@@ -1106,8 +1124,6 @@ export default function GameCanvas({
         onTouchStart={handleTouchStart}
         onTouchMove={handleTouchMove}
         onTouchEnd={handleTouchEnd}
-        onMouseMove={handleMouseMove}
-        onMouseLeave={handleMouseLeave}
         className={`relative flex items-center justify-center w-full flex-grow bg-black rounded-b-sm overflow-hidden shadow-2xl border-x border-b border-white/5 min-h-[300px] md:min-h-[420px] touch-none select-none ${controlType === 'mouse' && gameState === 'playing' ? 'cursor-none' : 'cursor-custom'}`}
       >
         <canvas ref={canvasRef} className="block transition-all duration-150 shadow-inner" id="pong-canvas" />
@@ -1134,27 +1150,57 @@ export default function GameCanvas({
           </div>
         )}
 
+        {/* ROOM PHASE OVERLAY */}
+        {mode === 'online' && roomPhase && ['lobby', 'ready', 'countdown'].includes(roomPhase) && (
+          <div className="absolute inset-0 bg-black/90 flex flex-col items-center justify-center backdrop-blur-md transition-all animate-fade-in z-10">
+            <div className="bg-[#111113]/95 border border-white/10 rounded-sm p-8 text-center max-w-sm w-full mx-4 shadow-2xl">
+              <h2 className="text-xl font-bold text-white tracking-[0.2em] mb-2 uppercase">
+                {roomPhase === 'lobby' ? 'Waiting for Opponent...' : roomPhase === 'ready' ? 'Opponent Joined' : 'Match Starting'}
+              </h2>
+              <p className="text-[10px] tracking-wider text-white/40 mb-6 leading-relaxed">
+                {roomPhase === 'lobby' ? 'The game will begin once an opponent connects.' : roomPhase === 'ready' ? 'Press ready to begin the match.' : 'Get ready for kickoff...'}
+              </p>
+              {roomPhase === 'ready' && role !== 'spectator' && (
+                <button
+                  onClick={() => multiplayer.send('READY')}
+                  className="px-6 py-2.5 bg-white text-black font-bold text-[10px] uppercase tracking-[0.15em] rounded-sm transition cursor-pointer"
+                >
+                  I'm Ready
+                </button>
+              )}
+            </div>
+          </div>
+        )}
+
         {/* PAUSE OVERLAY */}
         {gameState === 'paused' && (
           <div className="absolute inset-0 bg-black/90 flex flex-col items-center justify-center backdrop-blur-md transition-all animate-fade-in z-10">
             <div className="bg-[#111113]/95 border border-white/10 rounded-sm p-8 text-center max-w-sm w-full mx-4 shadow-2xl">
-              <h2 className="text-xl font-bold text-white tracking-[0.2em] mb-2 uppercase">Game Paused</h2>
-              <p className="text-[10px] tracking-wider text-white/40 mb-6 leading-relaxed">Press the button below or Space to resume, or use W/S keys to control the left paddle.</p>
+              <h2 className="text-xl font-bold text-white tracking-[0.2em] mb-2 uppercase">
+                {roomPhase === 'paused' ? 'Opponent Disconnected' : 'Game Paused'}
+              </h2>
+              <p className="text-[10px] tracking-wider text-white/40 mb-6 leading-relaxed">
+                {roomPhase === 'paused' 
+                  ? 'Waiting for the opponent to reconnect...'
+                  : 'Press the button below or Space to resume, or use W/S keys to control the left paddle.'}
+              </p>
               
-              <div className="flex gap-3 justify-center">
-                <button
-                  onClick={togglePause}
-                  className="px-6 py-2.5 bg-white text-black font-bold text-[10px] uppercase tracking-[0.15em] rounded-sm transition cursor-pointer"
-                >
-                  Resume
-                </button>
-                <button
-                  onClick={restartLocalGame}
-                  className="px-6 py-2.5 bg-transparent border border-white/15 text-white font-bold text-[10px] uppercase tracking-[0.15em] rounded-sm transition hover:bg-white/5 cursor-pointer"
-                >
-                  Restart
-                </button>
-              </div>
+              {roomPhase !== 'paused' && (
+                <div className="flex gap-3 justify-center">
+                  <button
+                    onClick={togglePause}
+                    className="px-6 py-2.5 bg-white text-black font-bold text-[10px] uppercase tracking-[0.15em] rounded-sm transition cursor-pointer"
+                  >
+                    Resume
+                  </button>
+                  <button
+                    onClick={restartLocalGame}
+                    className="px-6 py-2.5 bg-transparent border border-white/15 text-white font-bold text-[10px] uppercase tracking-[0.15em] rounded-sm transition hover:bg-white/5 cursor-pointer"
+                  >
+                    Restart
+                  </button>
+                </div>
+              )}
             </div>
           </div>
         )}

@@ -1,77 +1,71 @@
 import express from "express";
 import path from "path";
-import { createServer as createHttpServer } from "http";
-import { Server, Socket } from "socket.io";
+import { WebSocketServer, WebSocket } from "ws";
 import { createServer as createViteServer } from "vite";
+import http from "http";
 
-// Define the game constants
-const WIDTH = 800;
-const HEIGHT = 450;
-const PADDLE_HEIGHT = 80;
-const PADDLE_WIDTH = 15;
-const BALL_RADIUS = 8;
-const INITIAL_SPEED = 5;
-const MAX_SPEED = 12;
-const WINNING_SCORE = 7;
+const app = express();
+const PORT = 3000;
 
-interface ServerPaddle {
-  y: number;
-  score: number;
-  id: string | null;
-}
-
-interface ServerBall {
-  x: number;
-  y: number;
-  vx: number;
-  vy: number;
-  speed: number;
-}
-
-interface MatchRoom {
-  id: string;
-  isQuickMatch: boolean;
-  p1: string; // Socket ID of Player 1 (Left)
-  p2: string | null; // Socket ID of Player 2 (Right)
-  ball: ServerBall;
-  p1Paddle: ServerPaddle;
-  p2Paddle: ServerPaddle;
-  state: "waiting" | "playing" | "gameover";
-  winner: "p1" | "p2" | null;
-  intervalId: NodeJS.Timeout | null;
-}
+app.get("/health", (req, res) => {
+  res.json({ status: "ok", uptime: process.uptime() });
+});
 
 async function startServer() {
-  const app = express();
-  const httpServer = createHttpServer(app);
-  const PORT = 3000;
+  const httpServer = http.createServer(app);
 
-  // Initialize Socket.io
-  const io = new Server(httpServer, {
-    cors: {
-      origin: "*",
-      methods: ["GET", "POST"]
-    }
-  });
+  const wss = new WebSocketServer({ server: httpServer, path: '/ws' });
 
-  // Store active rooms
+  // Game types
+  type MatchRoom = {
+    id: string;
+    isQuickMatch: boolean;
+    p1: string;
+    p2: string | null;
+    ball: { x: number; y: number; vx: number; vy: number; speed: number };
+    p1Paddle: { y: number; score: number; id: string };
+    p2Paddle: { y: number; score: number; id: string | null };
+    state: "waiting" | "ready" | "playing" | "gameover" | "paused";
+    p1Ready: boolean;
+    p2Ready: boolean;
+    winner: "p1" | "p2" | null;
+    intervalId: NodeJS.Timeout | null;
+  };
+
   const rooms = new Map<string, MatchRoom>();
-  // Matchmaking queue for Quick Matches
+  const clients = new Map<string, WebSocket>();
   let quickMatchQueue: string[] = [];
 
-  // Helper: Reset Ball
-  function resetBall(ball: ServerBall, direction: number) {
+  const WIDTH = 800;
+  const HEIGHT = 450;
+  const PADDLE_HEIGHT = 80;
+  const PADDLE_WIDTH = 15;
+  const BALL_RADIUS = 8;
+  const INITIAL_SPEED = 5.5;
+  const MAX_SPEED = 14;
+  const WINNING_SCORE = 7;
+
+  function generateId() {
+    return Math.random().toString(36).substr(2, 8);
+  }
+
+  function resetBall(ball: MatchRoom["ball"], direction: number) {
     ball.x = WIDTH / 2;
     ball.y = HEIGHT / 2;
     ball.speed = INITIAL_SPEED;
-    
-    // Serve ball in scoring direction with slightly random vertical velocity
-    const angle = (Math.random() * 2 - 1) * (Math.PI / 6); // Max 30 degrees
+    const angle = (Math.random() * 2 - 1) * (Math.PI / 6);
     ball.vx = direction * ball.speed * Math.cos(angle);
     ball.vy = ball.speed * Math.sin(angle);
   }
 
-  // Authoritative physics loop for a room
+  function broadcastToRoom(roomId: string, type: string, payload: any) {
+    const room = rooms.get(roomId);
+    if (!room) return;
+    const msg = JSON.stringify({ type, payload });
+    if (clients.has(room.p1)) clients.get(room.p1)!.send(msg);
+    if (room.p2 && clients.has(room.p2)) clients.get(room.p2)!.send(msg);
+  }
+
   function runGameTick(room: MatchRoom) {
     if (room.state !== "playing") return;
 
@@ -79,11 +73,9 @@ async function startServer() {
     const p1 = room.p1Paddle;
     const p2 = room.p2Paddle;
 
-    // Move Ball
     ball.x += ball.vx;
     ball.y += ball.vy;
 
-    // Bounce off Top and Bottom Walls
     if (ball.y - BALL_RADIUS <= 0) {
       ball.y = BALL_RADIUS;
       ball.vy = -ball.vy;
@@ -92,7 +84,6 @@ async function startServer() {
       ball.vy = -ball.vy;
     }
 
-    // Left Paddle Collision (x: 20 to 20 + PADDLE_WIDTH)
     const p1X = 20;
     if (
       ball.vx < 0 &&
@@ -101,20 +92,15 @@ async function startServer() {
       ball.y >= p1.y &&
       ball.y <= p1.y + PADDLE_HEIGHT
     ) {
-      // Calculate bounce angle based on where it hit the paddle
       const relativeIntersectY = (p1.y + PADDLE_HEIGHT / 2) - ball.y;
       const normalizedIntersectY = relativeIntersectY / (PADDLE_HEIGHT / 2);
-      const bounceAngle = normalizedIntersectY * (Math.PI / 3); // Max 60 degrees
-
+      const bounceAngle = normalizedIntersectY * (Math.PI / 3);
       ball.speed = Math.min(ball.speed + 0.5, MAX_SPEED);
       ball.vx = ball.speed * Math.cos(bounceAngle);
       ball.vy = -ball.speed * Math.sin(bounceAngle);
-      
-      // Push ball out of paddle to avoid double collision
       ball.x = p1X + PADDLE_WIDTH + BALL_RADIUS;
     }
 
-    // Right Paddle Collision (x: WIDTH - 20 - PADDLE_WIDTH to WIDTH - 20)
     const p2X = WIDTH - 20 - PADDLE_WIDTH;
     if (
       ball.vx > 0 &&
@@ -123,223 +109,212 @@ async function startServer() {
       ball.y >= p2.y &&
       ball.y <= p2.y + PADDLE_HEIGHT
     ) {
-      // Calculate bounce angle
       const relativeIntersectY = (p2.y + PADDLE_HEIGHT / 2) - ball.y;
       const normalizedIntersectY = relativeIntersectY / (PADDLE_HEIGHT / 2);
-      const bounceAngle = normalizedIntersectY * (Math.PI / 3); // Max 60 degrees
-
+      const bounceAngle = normalizedIntersectY * (Math.PI / 3);
       ball.speed = Math.min(ball.speed + 0.5, MAX_SPEED);
       ball.vx = -ball.speed * Math.cos(bounceAngle);
       ball.vy = -ball.speed * Math.sin(bounceAngle);
-      
-      // Push ball out
       ball.x = p2X - BALL_RADIUS;
     }
 
-    // Out of bounds - Point Scored
     if (ball.x - BALL_RADIUS < 0) {
-      // Right Player (P2) scores
       p2.score++;
       if (p2.score >= WINNING_SCORE) {
         room.state = "gameover";
         room.winner = "p2";
-        io.to(room.id).emit("game_over", { winner: "p2", score: { p1: p1.score, p2: p2.score } });
+        broadcastToRoom(room.id, "PHASE_CHANGED", { phase: "gameover", winner: "p2" });
         if (room.intervalId) clearInterval(room.intervalId);
       } else {
-        resetBall(ball, 1); // Serve towards Player 1
-        io.to(room.id).emit("score_update", { p1: p1.score, p2: p2.score });
+        resetBall(ball, 1);
       }
     } else if (ball.x + BALL_RADIUS > WIDTH) {
-      // Left Player (P1) scores
       p1.score++;
       if (p1.score >= WINNING_SCORE) {
         room.state = "gameover";
         room.winner = "p1";
-        io.to(room.id).emit("game_over", { winner: "p1", score: { p1: p1.score, p2: p2.score } });
+        broadcastToRoom(room.id, "PHASE_CHANGED", { phase: "gameover", winner: "p1" });
         if (room.intervalId) clearInterval(room.intervalId);
       } else {
-        resetBall(ball, -1); // Serve towards Player 2
-        io.to(room.id).emit("score_update", { p1: p1.score, p2: p2.score });
+        resetBall(ball, -1);
       }
     }
 
-    // Broadcast positions
-    io.to(room.id).emit("state_update", {
+    broadcastToRoom(room.id, "GAME_STATE", {
       ball: { x: ball.x, y: ball.y, vx: ball.vx, vy: ball.vy },
       leftPaddleY: p1.y,
       rightPaddleY: p2.y,
+      p1Score: p1.score,
+      p2Score: p2.score,
+      state: room.state,
+      winner: room.winner
     });
   }
 
-  // Socket Connection handler
-  io.on("connection", (socket: Socket) => {
-    console.log(`Player connected: ${socket.id}`);
+  wss.on("connection", (ws) => {
+    const clientId = generateId();
+    clients.set(clientId, ws);
+    console.log(`Player connected: ${clientId}`);
 
-    // Handler: Join Queue
-    socket.on("join_quick_match", () => {
-      // Remove from any existing rooms/queues
-      quickMatchQueue = quickMatchQueue.filter(id => id !== socket.id);
-      
-      if (quickMatchQueue.length > 0) {
-        // Match found!
-        const opponentId = quickMatchQueue.shift()!;
-        const roomId = `room_${Date.now()}_${Math.random().toString(36).substr(2, 5)}`;
-        
-        const room: MatchRoom = {
-          id: roomId,
-          isQuickMatch: true,
-          p1: opponentId,
-          p2: socket.id,
-          ball: { x: WIDTH / 2, y: HEIGHT / 2, vx: 0, vy: 0, speed: INITIAL_SPEED },
-          p1Paddle: { y: HEIGHT / 2 - PADDLE_HEIGHT / 2, score: 0, id: opponentId },
-          p2Paddle: { y: HEIGHT / 2 - PADDLE_HEIGHT / 2, score: 0, id: socket.id },
-          state: "playing",
-          winner: null,
-          intervalId: null
-        };
+    ws.send(JSON.stringify({ type: "WELCOME", payload: { id: clientId } }));
 
-        resetBall(room.ball, Math.random() > 0.5 ? 1 : -1);
-        rooms.set(roomId, room);
+    ws.on("message", (message) => {
+      try {
+        const { type, payload } = JSON.parse(message.toString());
 
-        // Put both players in the room
-        const oppSocket = io.sockets.sockets.get(opponentId);
-        if (oppSocket) oppSocket.join(roomId);
-        socket.join(roomId);
-
-        // Tell clients game started
-        io.to(roomId).emit("match_started", {
-          roomId,
-          role: "p2", // Socket joining now is right player
-          opponent: opponentId,
-          p1Score: 0,
-          p2Score: 0,
-        });
-
-        if (oppSocket) {
-          oppSocket.emit("match_started", {
-            roomId,
-            role: "p1", // Left player
-            opponent: socket.id,
-            p1Score: 0,
-            p2Score: 0,
-          });
-        }
-
-        // Start Server authoratitive tick loop (60 FPS / ~16ms)
-        room.intervalId = setInterval(() => runGameTick(room), 16);
-      } else {
-        // Join queue
-        quickMatchQueue.push(socket.id);
-        socket.emit("waiting_for_match");
-      }
-    });
-
-    // Handler: Create Custom Room
-    socket.on("create_custom_room", () => {
-      // Generate standard 4-digit numeric code
-      let roomCode = "";
-      do {
-        roomCode = Math.floor(1000 + Math.random() * 9000).toString();
-      } while (rooms.has(roomCode));
-
-      const room: MatchRoom = {
-        id: roomCode,
-        isQuickMatch: false,
-        p1: socket.id,
-        p2: null,
-        ball: { x: WIDTH / 2, y: HEIGHT / 2, vx: 0, vy: 0, speed: INITIAL_SPEED },
-        p1Paddle: { y: HEIGHT / 2 - PADDLE_HEIGHT / 2, score: 0, id: socket.id },
-        p2Paddle: { y: HEIGHT / 2 - PADDLE_HEIGHT / 2, score: 0, id: null },
-        state: "waiting",
-        winner: null,
-        intervalId: null
-      };
-
-      rooms.set(roomCode, room);
-      socket.join(roomCode);
-      socket.emit("custom_room_created", { roomCode });
-    });
-
-    // Handler: Join Custom Room
-    socket.on("join_custom_room", (roomCode: string) => {
-      const room = rooms.get(roomCode);
-      if (!room) {
-        socket.emit("error_message", { message: "Room not found. Please verify the code." });
-        return;
-      }
-
-      if (room.p2 !== null) {
-        socket.emit("error_message", { message: "Room is already full." });
-        return;
-      }
-
-      // Join room
-      room.p2 = socket.id;
-      room.p2Paddle.id = socket.id;
-      room.state = "playing";
-      socket.join(roomCode);
-
-      resetBall(room.ball, Math.random() > 0.5 ? 1 : -1);
-
-      // Start tick loop
-      io.to(roomCode).emit("match_started", {
-        roomId: roomCode,
-        role: "p2",
-        opponent: room.p1,
-        p1Score: 0,
-        p2Score: 0,
-      });
-
-      const oppSocket = io.sockets.sockets.get(room.p1);
-      if (oppSocket) {
-        oppSocket.emit("match_started", {
-          roomId: roomCode,
-          role: "p1",
-          opponent: socket.id,
-          p1Score: 0,
-          p2Score: 0,
-        });
-      }
-
-      room.intervalId = setInterval(() => runGameTick(room), 16);
-    });
-
-    // Handler: Paddle input
-    socket.on("paddle_move", (data: { roomId: string; role: "p1" | "p2"; y: number }) => {
-      const room = rooms.get(data.roomId);
-      if (!room || room.state !== "playing") return;
-
-      if (data.role === "p1" && socket.id === room.p1) {
-        // Enforce boundary checks on the server
-        room.p1Paddle.y = Math.max(0, Math.min(HEIGHT - PADDLE_HEIGHT, data.y));
-      } else if (data.role === "p2" && socket.id === room.p2) {
-        room.p2Paddle.y = Math.max(0, Math.min(HEIGHT - PADDLE_HEIGHT, data.y));
-      }
-    });
-
-    // Handler: Disconnect
-    socket.on("disconnect", () => {
-      console.log(`Player disconnected: ${socket.id}`);
-      quickMatchQueue = quickMatchQueue.filter(id => id !== socket.id);
-
-      // Find any rooms involving this socket
-      rooms.forEach((room, roomId) => {
-        if (room.p1 === socket.id || room.p2 === socket.id) {
-          if (room.intervalId) clearInterval(room.intervalId);
+        if (type === "FIND_MATCH") {
+          quickMatchQueue = quickMatchQueue.filter(id => id !== clientId);
           
-          const opponentId = room.p1 === socket.id ? room.p2 : room.p1;
-          if (opponentId) {
-            io.to(opponentId).emit("opponent_disconnected", {
-              message: "Your opponent disconnected. You win by forfeit!"
-            });
+          if (quickMatchQueue.length > 0) {
+            const opponentId = quickMatchQueue.shift()!;
+            const roomId = `room_${Date.now()}_${generateId()}`;
+            
+            const room: MatchRoom = {
+              id: roomId,
+              isQuickMatch: true,
+              p1: opponentId,
+              p2: clientId,
+              ball: { x: WIDTH / 2, y: HEIGHT / 2, vx: 0, vy: 0, speed: INITIAL_SPEED },
+              p1Paddle: { y: HEIGHT / 2 - PADDLE_HEIGHT / 2, score: 0, id: opponentId },
+              p2Paddle: { y: HEIGHT / 2 - PADDLE_HEIGHT / 2, score: 0, id: clientId },
+              state: "ready",
+              p1Ready: false,
+              p2Ready: false,
+              winner: null,
+              intervalId: null
+            };
+            
+            resetBall(room.ball, Math.random() > 0.5 ? 1 : -1);
+            rooms.set(roomId, room);
+
+            clients.get(opponentId)?.send(JSON.stringify({ type: "MATCH_FOUND", payload: { roomId, role: "p1" } }));
+            ws.send(JSON.stringify({ type: "MATCH_FOUND", payload: { roomId, role: "p2" } }));
+
+            broadcastToRoom(roomId, "PHASE_CHANGED", { phase: "ready" });
+          } else {
+            quickMatchQueue.push(clientId);
+            ws.send(JSON.stringify({ type: "QUEUED" }));
           }
-          rooms.delete(roomId);
         }
-      });
+        else if (type === "CREATE_ROOM") {
+          const roomId = generateId();
+          const room: MatchRoom = {
+            id: roomId,
+            isQuickMatch: false,
+            p1: clientId,
+            p2: null,
+            ball: { x: WIDTH / 2, y: HEIGHT / 2, vx: 0, vy: 0, speed: INITIAL_SPEED },
+            p1Paddle: { y: HEIGHT / 2 - PADDLE_HEIGHT / 2, score: 0, id: clientId },
+            p2Paddle: { y: HEIGHT / 2 - PADDLE_HEIGHT / 2, score: 0, id: null },
+            state: "waiting",
+            p1Ready: false,
+            p2Ready: false,
+            winner: null,
+            intervalId: null
+          };
+          rooms.set(roomId, room);
+          ws.send(JSON.stringify({ type: "ROOM_CREATED", payload: { roomId } }));
+        }
+        else if (type === "JOIN_ROOM") {
+          const room = rooms.get(payload.roomId);
+          if (!room) {
+            ws.send(JSON.stringify({ type: "ERROR", payload: { message: "Room not found" } }));
+            return;
+          }
+          if (room.p2 !== null) {
+            ws.send(JSON.stringify({ type: "ERROR", payload: { message: "Room full" } }));
+            return;
+          }
+          room.p2 = clientId;
+          room.p2Paddle.id = clientId;
+          room.state = "ready";
+          
+          ws.send(JSON.stringify({ type: "JOINED_ROOM", payload: { roomId: room.id, role: "p2" } }));
+          clients.get(room.p1)?.send(JSON.stringify({ type: "MATCH_FOUND", payload: { roomId: room.id, role: "p1" } }));
+          
+          broadcastToRoom(room.id, "PHASE_CHANGED", { phase: "ready" });
+        }
+        else if (type === "READY") {
+          let foundRoom: MatchRoom | undefined;
+          for (const room of rooms.values()) {
+            if (room.p1 === clientId) {
+              room.p1Ready = true;
+              foundRoom = room;
+            } else if (room.p2 === clientId) {
+              room.p2Ready = true;
+              foundRoom = room;
+            }
+          }
+          if (foundRoom && foundRoom.p1Ready && foundRoom.p2Ready && foundRoom.state === "ready") {
+            foundRoom.state = "playing";
+            broadcastToRoom(foundRoom.id, "PHASE_CHANGED", { phase: "playing" });
+            foundRoom.intervalId = setInterval(() => runGameTick(foundRoom!), 16);
+          }
+        }
+        else if (type === "PADDLE_MOVE") {
+          for (const room of rooms.values()) {
+            if (room.p1 === clientId) {
+              room.p1Paddle.y = Math.max(0, Math.min(HEIGHT - PADDLE_HEIGHT, payload.y));
+            } else if (room.p2 === clientId) {
+              room.p2Paddle.y = Math.max(0, Math.min(HEIGHT - PADDLE_HEIGHT, payload.y));
+            }
+          }
+        }
+        
+        else if (type === "RECONNECT") {
+          const { roomId, clientId: oldClientId } = payload;
+          const room = rooms.get(roomId);
+          if (room) {
+            if (room.p1 === oldClientId || room.p2 === oldClientId) {
+              // Update client mapping
+              clients.set(oldClientId, ws);
+              // We don't delete the new clientId, just map the old one to the new ws
+              
+              if (room.state === "paused") {
+                room.state = "playing";
+                broadcastToRoom(room.id, "PHASE_CHANGED", { phase: "playing" });
+                room.intervalId = setInterval(() => runGameTick(room!), 16);
+              }
+            }
+          }
+        }
+    else if (type === "LEAVE_ROOM") {
+          for (const [roomId, room] of rooms.entries()) {
+            if (room.p1 === clientId || room.p2 === clientId) {
+              if (room.intervalId) clearInterval(room.intervalId);
+              const oppId = room.p1 === clientId ? room.p2 : room.p1;
+              if (oppId) {
+                clients.get(oppId)?.send(JSON.stringify({ type: "PHASE_CHANGED", payload: { phase: "paused", winner: null } }));
+              }
+              rooms.delete(roomId);
+            }
+          }
+        }
+      } catch (err) {
+        console.error("Message parse error", err);
+      }
+    });
+
+    ws.on("close", () => {
+      console.log(`Player disconnected: ${clientId}`);
+      clients.delete(clientId);
+      quickMatchQueue = quickMatchQueue.filter(id => id !== clientId);
+
+      for (const [roomId, room] of rooms.entries()) {
+        if (room.p1 === clientId || room.p2 === clientId) {
+          if (room.intervalId) clearInterval(room.intervalId);
+          const opponentId = room.p1 === clientId ? room.p2 : room.p1;
+          if (opponentId) {
+             clients.get(opponentId)?.send(JSON.stringify({ type: "PEER_DISCONNECTED", payload: { graceMs: 5000 } }));
+             clients.get(opponentId)?.send(JSON.stringify({ type: "PHASE_CHANGED", payload: { phase: "paused" } }));
+          }
+          room.state = "paused";
+          // rooms.delete(roomId);
+        }
+      }
     });
   });
 
-  // Serve Static assets or mount Vite dev server
   if (process.env.NODE_ENV !== "production") {
     const vite = await createViteServer({
       server: { middlewareMode: true },
@@ -354,12 +329,9 @@ async function startServer() {
     });
   }
 
-  // Listen exclusively on port 3000
   httpServer.listen(PORT, "0.0.0.0", () => {
     console.log(`Server is running on http://0.0.0.0:${PORT}`);
   });
 }
 
-startServer().catch((err) => {
-  console.error("Failed to start full-stack server:", err);
-});
+startServer().catch(console.error);

@@ -1,5 +1,4 @@
 import { useState, useEffect } from 'react';
-import { io, Socket } from 'socket.io-client';
 import { motion, AnimatePresence } from 'motion/react';
 import { GameTheme, AIDifficulty, GameMode, UserProfile, TournamentState, TournamentMatch, DailyMission } from './types';
 import GameCanvas from './components/GameCanvas';
@@ -207,8 +206,6 @@ export default function App() {
   }, [tournament]);
 
   // Online game synchronization state
-  const [socket, setSocket] = useState<Socket | null>(null);
-  const [socketConnected, setSocketConnected] = useState(false);
   const [socketError, setSocketError] = useState<string | null>(null);
   const [roomId, setRoomId] = useState<string | null>(null);
   const [role, setRole] = useState<'p1' | 'p2' | null>(null);
@@ -226,62 +223,30 @@ export default function App() {
     setActiveScreen('lobby');
     setForfeitAlert(null);
     setSocketError(null);
+  };
 
-    // Create a new lazy socket connection with pure websocket transports to prevent HTTP polling 404 spam on static hosts like Vercel
-    const newSocket = io({
-      transports: ['websocket'],
-      reconnectionAttempts: 2,
-      timeout: 6000
-    });
-    setSocket(newSocket);
-
-    newSocket.on('connect', () => {
-      setSocketConnected(true);
-      setSocketError(null);
-    });
-
-    newSocket.on('connect_error', (err) => {
-      console.warn('Socket connection failed:', err.message);
-      setSocketError('Unable to connect to game server. Note: If playing on static hosts like Vercel, real-time matchmaking is not supported.');
-      setSocketConnected(false);
-    });
-
-    newSocket.on('disconnect', () => {
-      setSocketConnected(false);
-    });
-
-    newSocket.on('match_started', (data: {
-      roomId: string;
-      role: 'p1' | 'p2';
-      opponent: string;
-      p1Score: number;
-      p2Score: number;
-    }) => {
-      setRoomId(data.roomId);
-      setRole(data.role);
-      setOpponentId(data.opponent);
-      setP1ScoreOnline(data.p1Score);
-      setP2ScoreOnline(data.p2Score);
-      setIsOnlineGameOver(false);
-      setOnlineWinner(null);
-      setActiveScreen('playing');
-    });
-
-    newSocket.on('opponent_disconnected', (data: { message: string }) => {
-      setForfeitAlert(data.message);
-      setIsOnlineGameOver(true);
-      setOnlineWinner(role);
-    });
+  const handleMatchFound = (data: {
+    roomId: string;
+    role: 'p1' | 'p2' | 'spectator';
+  }) => {
+    setRoomId(data.roomId);
+    setRole(data.role as 'p1' | 'p2');
+    setP1ScoreOnline(0);
+    setP2ScoreOnline(0);
+    setIsOnlineGameOver(false);
+    setOnlineWinner(null);
+    setActiveScreen('playing');
   };
 
   // Clean disconnect on navigation back or unmount
   const handleLeaveGame = () => {
     soundEngine.playSwipe();
-    if (socket) {
-      socket.disconnect();
-      setSocket(null);
-      setSocketConnected(false);
-    }
+    
+    // We should disconnect or leave room using the singleton
+    import('./utils/multiplayer').then(({ multiplayer }) => {
+       multiplayer.disconnect();
+    });
+
     setSocketError(null);
     setRoomId(null);
     setRole(null);
@@ -517,9 +482,11 @@ export default function App() {
   // Cleanup effect
   useEffect(() => {
     return () => {
-      if (socket) socket.disconnect();
+      import('./utils/multiplayer').then(({ multiplayer }) => {
+        multiplayer.disconnect();
+      });
     };
-  }, [socket]);
+  }, []);
 
   // Determine dynamic gradient styling based on chosen dashboard color
   const getDashboardTheme = (colorId: string) => {
@@ -936,18 +903,8 @@ export default function App() {
               className="w-full max-w-md"
             >
               <OnlineLobby
-                socket={socket}
-                socketConnected={socketConnected}
-                onJoinQuickMatch={() => {
-                  if (socket) socket.emit('join_quick_match');
-                }}
-                onCreateCustomRoom={() => {
-                  if (socket) socket.emit('create_custom_room');
-                }}
-                onJoinCustomRoom={(code) => {
-                  if (socket) socket.emit('join_custom_room', code);
-                }}
                 onBack={handleLeaveGame}
+                onMatchFound={handleMatchFound}
               />
             </motion.div>
           )}
@@ -1048,7 +1005,6 @@ export default function App() {
                     mode={selectedMode || 'ai'}
                     theme={selectedTheme}
                     difficulty={selectedDifficulty}
-                    socket={socket}
                     roomId={roomId}
                     role={role}
                     p1ScoreOnline={p1ScoreOnline}
