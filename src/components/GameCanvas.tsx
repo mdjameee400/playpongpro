@@ -1108,7 +1108,7 @@ export default function GameCanvas({
         onTouchEnd={handleTouchEnd}
         onMouseMove={handleMouseMove}
         onMouseLeave={handleMouseLeave}
-        className="relative flex items-center justify-center w-full flex-grow bg-black rounded-b-sm overflow-hidden shadow-2xl border-x border-b border-white/5 min-h-[300px] md:min-h-[420px] touch-none select-none cursor-custom"
+        className={`relative flex items-center justify-center w-full flex-grow bg-black rounded-b-sm overflow-hidden shadow-2xl border-x border-b border-white/5 min-h-[300px] md:min-h-[420px] touch-none select-none ${controlType === 'mouse' && gameState === 'playing' ? 'cursor-none' : 'cursor-custom'}`}
       >
         <canvas ref={canvasRef} className="block transition-all duration-150 shadow-inner" id="pong-canvas" />
 
