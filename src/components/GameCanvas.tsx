@@ -440,9 +440,11 @@ export default function GameCanvas({
     multiplayer.send('READY', {});
 
     const handleGameState = (data: GameStateSnapshot) => {
-      // Sync authoritative positions
-      ballRef.current.x = data.ball.x;
-      ballRef.current.y = data.ball.y;
+      // Sync authoritative positions with interpolation
+      const lerp = (a: number, b: number, n: number) => (1 - n) * a + n * b;
+      
+      ballRef.current.x = lerp(ballRef.current.x, data.ball.x, 0.5);
+      ballRef.current.y = lerp(ballRef.current.y, data.ball.y, 0.5);
       ballRef.current.vx = data.ball.vx;
       ballRef.current.vy = data.ball.vy;
       
@@ -452,8 +454,8 @@ export default function GameCanvas({
         ballTrailRef.current.shift();
       }
 
-      leftPaddleRef.current.y = data.leftPaddleY;
-      rightPaddleRef.current.y = data.rightPaddleY;
+      leftPaddleRef.current.y = lerp(leftPaddleRef.current.y, data.leftPaddleY, 0.3);
+      rightPaddleRef.current.y = lerp(rightPaddleRef.current.y, data.rightPaddleY, 0.3);
       
       // Score update
       if (scores.p1 !== data.p1Score || scores.p2 !== data.p2Score) {

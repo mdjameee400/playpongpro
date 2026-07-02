@@ -235,13 +235,14 @@ async function startServer() {
           }
           room.p2 = clientId;
           room.p2Paddle.id = clientId;
-          room.state = "ready";
-          console.log(`Joined room: ${room.id} by ${clientId}`);
+          room.state = "playing";
+          console.log(`Joined room: ${room.id} by ${clientId}. Starting game automatically.`);
           
           ws.send(JSON.stringify({ type: "JOINED_ROOM", payload: { roomId: room.id, role: "p2" } }));
           clients.get(room.p1)?.send(JSON.stringify({ type: "MATCH_FOUND", payload: { roomId: room.id, role: "p1" } }));
           
-          broadcastToRoom(room.id, "PHASE_CHANGED", { phase: "ready" });
+          broadcastToRoom(room.id, "PHASE_CHANGED", { phase: "playing" });
+          room.intervalId = setInterval(() => runGameTick(room!), 16);
         }
         else if (type === "READY") {
           let foundRoom: MatchRoom | undefined;
