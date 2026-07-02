@@ -11,6 +11,7 @@ import HeaderModals from './components/HeaderModals';
 import DailyMissions from './components/DailyMissions';
 import { Swords, User, Users, Trophy, Play, Keyboard, Cpu, AlertCircle, Sparkles, ShoppingBag, Coins, Settings, Award, Volume2, VolumeX, MousePointer2 } from 'lucide-react';
 import { soundEngine } from './utils/soundEngine';
+import { multiplayer } from './utils/multiplayer';
 
 const COUNTRY_CODES = [
   'USA', 'MEX', 'CAN', 'BRA', 'ARG', 'FRA', 'GER', 'ENG',
@@ -236,6 +237,10 @@ export default function App() {
     setIsOnlineGameOver(false);
     setOnlineWinner(null);
     setActiveScreen('playing');
+
+    if (data.role !== 'spectator') {
+      multiplayer.send('READY', {});
+    }
   };
 
   // Clean disconnect on navigation back or unmount

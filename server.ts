@@ -147,7 +147,8 @@ async function startServer() {
       p1Score: p1.score,
       p2Score: p2.score,
       state: room.state,
-      winner: room.winner
+      winner: room.winner,
+      serverTime: Date.now()
     });
   }
 
@@ -197,7 +198,10 @@ async function startServer() {
           }
         }
         else if (type === "CREATE_ROOM") {
-          const roomId = generateId();
+          let roomId = "";
+          do {
+            roomId = Math.floor(1000 + Math.random() * 9000).toString();
+          } while (rooms.has(roomId));
           const room: MatchRoom = {
             id: roomId,
             isQuickMatch: false,
@@ -277,6 +281,18 @@ async function startServer() {
               }
             }
           }
+        }
+    
+        else if (type === "CHAT") {
+          for (const room of rooms.values()) {
+            if (room.p1 === clientId || room.p2 === clientId) {
+              broadcastToRoom(room.id, "CHAT", payload);
+              break;
+            }
+          }
+        }
+        else if (type === "PING") {
+          ws.send(JSON.stringify({ type: "PONG", payload: { t: payload?.t || Date.now() } }));
         }
     else if (type === "LEAVE_ROOM") {
           for (const [roomId, room] of rooms.entries()) {

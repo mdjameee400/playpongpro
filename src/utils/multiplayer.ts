@@ -39,9 +39,10 @@ class MultiplayerClient {
   private resolveConnection: (() => void) | null = null;
   private rejectConnection: ((err: Error) => void) | null = null;
 
-  public connect(): Promise<void> {
+  public connect(customUrl?: string): Promise<void> {
     const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-    const url = `${protocol}//${window.location.host}/ws`;
+    const host = import.meta.env.VITE_BACKEND_URL || window.location.host;
+    const url = customUrl || `${protocol}//${host}/ws`;
     
     if (this.socket && this.socket.readyState === WebSocket.OPEN) {
       return Promise.resolve();
