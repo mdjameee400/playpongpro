@@ -10,7 +10,7 @@ import ShopPanel, { DASHBOARD_COLORS } from './components/ShopPanel';
 import CupTournament, { CUP_GROUPS, getTeamFlag } from './components/CupTournament';
 import HeaderModals from './components/HeaderModals';
 import DailyMissions from './components/DailyMissions';
-import { Swords, User, Users, Trophy, Play, Keyboard, Cpu, AlertCircle, Sparkles, ShoppingBag, Coins, Settings, Award, Volume2, VolumeX } from 'lucide-react';
+import { Swords, User, Users, Trophy, Play, Keyboard, Cpu, AlertCircle, Sparkles, ShoppingBag, Coins, Settings, Award, Volume2, VolumeX, MousePointer2 } from 'lucide-react';
 import { soundEngine } from './utils/soundEngine';
 
 const COUNTRY_CODES = [
@@ -25,6 +25,7 @@ export default function App() {
   const [selectedMode, setSelectedMode] = useState<GameMode | null>(null);
   const [selectedTheme, setSelectedTheme] = useState<GameTheme>('soccer');
   const [selectedDifficulty, setSelectedDifficulty] = useState<AIDifficulty>('medium');
+  const [controlType, setControlType] = useState<'keyboard' | 'mouse'>('keyboard');
 
   // Custom quick match parameters
   const [customTargetScore, setCustomTargetScore] = useState<number>(7);
@@ -208,6 +209,7 @@ export default function App() {
   // Online game synchronization state
   const [socket, setSocket] = useState<Socket | null>(null);
   const [socketConnected, setSocketConnected] = useState(false);
+  const [socketError, setSocketError] = useState<string | null>(null);
   const [roomId, setRoomId] = useState<string | null>(null);
   const [role, setRole] = useState<'p1' | 'p2' | null>(null);
   const [opponentId, setOpponentId] = useState<string | null>(null);
@@ -223,13 +225,25 @@ export default function App() {
     setSelectedMode('online');
     setActiveScreen('lobby');
     setForfeitAlert(null);
+    setSocketError(null);
 
-    // Create a new lazy socket connection
-    const newSocket = io();
+    // Create a new lazy socket connection with pure websocket transports to prevent HTTP polling 404 spam on static hosts like Vercel
+    const newSocket = io({
+      transports: ['websocket'],
+      reconnectionAttempts: 2,
+      timeout: 6000
+    });
     setSocket(newSocket);
 
     newSocket.on('connect', () => {
       setSocketConnected(true);
+      setSocketError(null);
+    });
+
+    newSocket.on('connect_error', (err) => {
+      console.warn('Socket connection failed:', err.message);
+      setSocketError('Unable to connect to game server. Note: If playing on static hosts like Vercel, real-time matchmaking is not supported.');
+      setSocketConnected(false);
     });
 
     newSocket.on('disconnect', () => {
@@ -268,6 +282,7 @@ export default function App() {
       setSocket(null);
       setSocketConnected(false);
     }
+    setSocketError(null);
     setRoomId(null);
     setRole(null);
     setOpponentId(null);
@@ -316,6 +331,7 @@ export default function App() {
       const isUserWin = winner === 'p1';
       
       // Calculate earnings
+      const coinsGained = isUserWin ? 10 : 2;
       const diamondsGained = isUserWin ? 1 : 0;
       let pointsGained = 0;
       if (isUserWin) {
@@ -326,6 +342,7 @@ export default function App() {
 
       const updatedProfile = {
         ...userProfile,
+        coins: userProfile.coins + coinsGained,
         diamonds: Math.max(0, userProfile.diamonds + diamondsGained),
         points: Math.max(0, userProfile.points + pointsGained),
         winCount: userProfile.winCount + (isUserWin ? 1 : 0),
@@ -468,6 +485,7 @@ export default function App() {
     } else if (selectedMode !== 'online') {
       // General match rewards calculation
       const isUserWin = winner === 'p1';
+      const coinsGained = isUserWin ? 10 : 2;
       const diamondsGained = isUserWin ? 1 : 0;
       
       let pointsGained = 0;
@@ -479,6 +497,7 @@ export default function App() {
 
       setUserProfile(prev => ({
         ...prev,
+        coins: prev.coins + coinsGained,
         diamonds: Math.max(0, prev.diamonds + diamondsGained),
         points: Math.max(0, prev.points + pointsGained),
         winCount: prev.winCount + (isUserWin ? 1 : 0),
@@ -679,13 +698,14 @@ export default function App() {
                 {/* START MATCH & KEYBOARD CONTROLS (At the top of the menu card!) */}
                 <div className="bg-white/[0.03] border border-white/10 p-4 rounded-sm flex flex-col md:flex-row items-center justify-between gap-4 mb-2 select-none shadow-[inset_0_0_12px_rgba(255,255,255,0.02)] font-display text-left">
                   <div className="flex items-center gap-3 text-left">
-                    <div className="p-2.5 bg-white/5 rounded-sm border border-white/10 text-white/60 hidden sm:block">
+                    <div className="p-2.5 bg-white/5 rounded-sm border border-white/10 text-white/60 hidden sm:flex gap-2">
                       <Keyboard className="w-5 h-5 text-yellow-500 animate-pulse" />
+                      <MousePointer2 className="w-5 h-5 text-yellow-500 animate-pulse" />
                     </div>
                     <div>
                       <div className="text-[9px] font-black text-yellow-500 uppercase tracking-[0.25em]">READY TO PLAY</div>
                       <div className="text-[10px] text-white/70 mt-1 leading-relaxed tracking-wider font-extrabold font-display">
-                        Left: <span className="text-white font-black">W / S</span> • Right: <span className="text-white font-black">↑ / ↓</span> • Touch to Slide.
+                        Left: <span className="text-white font-black">W / S</span> • Right: <span className="text-white font-black">↑ / ↓</span> • <span className="text-white font-black">Mouse</span> • Touch to Slide.
                       </div>
                     </div>
                   </div>
@@ -761,6 +781,31 @@ export default function App() {
                     animate={{ opacity: 1, height: 'auto' }}
                     className="border-t border-white/5 pt-5 space-y-5"
                   >
+                    {/* Control Scheme Selector */}
+                    <div>
+                      <h3 className="text-[10px] font-bold text-white/40 uppercase tracking-[0.2em] mb-3">Input Control System</h3>
+                      <div className="flex gap-3">
+                        <button
+                          onClick={() => { soundEngine.playSelect(); setControlType('keyboard'); }}
+                          className={`flex-1 p-3 rounded-sm border transition-all ${controlType === 'keyboard' ? 'bg-white text-black border-white' : 'bg-white/5 text-white/60 border-white/10 hover:border-white/20 cursor-pointer'}`}
+                        >
+                          <div className="font-bold text-xs uppercase tracking-wider mb-1 flex items-center justify-center gap-2">
+                            <Keyboard className="w-4 h-4" /> Keyboard
+                          </div>
+                          <div className="text-[9px] opacity-70">W/S or Arrow Keys</div>
+                        </button>
+                        <button
+                          onClick={() => { soundEngine.playSelect(); setControlType('mouse'); }}
+                          className={`flex-1 p-3 rounded-sm border transition-all ${controlType === 'mouse' ? 'bg-white text-black border-white' : 'bg-white/5 text-white/60 border-white/10 hover:border-white/20 cursor-pointer'}`}
+                        >
+                          <div className="font-bold text-xs uppercase tracking-wider mb-1 flex items-center justify-center gap-2">
+                            <MousePointer2 className="w-4 h-4" /> Mouse / Touch
+                          </div>
+                          <div className="text-[9px] opacity-70">Smooth Cursor Tracking</div>
+                        </button>
+                      </div>
+                    </div>
+
                     {selectedMode === 'ai' && (
                       <DifficultySelector
                         selectedDifficulty={selectedDifficulty}
@@ -1016,6 +1061,7 @@ export default function App() {
                     opponentTeam={opponentTeamCode}
                     targetScore={currentTargetScore}
                     totalRounds={currentTotalRounds}
+                    controlType={controlType}
                   />
                 );
               })()}

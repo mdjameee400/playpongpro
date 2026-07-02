@@ -21,6 +21,7 @@ interface GameCanvasProps {
   totalRounds?: number;
   userTeam?: string;
   opponentTeam?: string;
+  controlType?: 'keyboard' | 'mouse';
 }
 
 // Fixed dimensions for physics calculation
@@ -52,6 +53,7 @@ export default function GameCanvas({
   totalRounds = 1,
   userTeam = 'USA',
   opponentTeam = 'GER',
+  controlType = 'keyboard'
 }: GameCanvasProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -944,6 +946,34 @@ export default function GameCanvas({
     }
   };
 
+  const handleMouseMove = (e: React.MouseEvent<HTMLDivElement>) => {
+    if (controlType !== 'mouse') return;
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const rect = canvas.getBoundingClientRect();
+    const scaleY = VIRTUAL_HEIGHT / rect.height;
+    const relX = e.clientX - rect.left;
+    const relY = (e.clientY - rect.top) * scaleY;
+    
+    // In local mode, left half controls P1, right half controls P2.
+    // In other modes, mouse anywhere controls P1.
+    if (mode === 'local') {
+      if (relX < rect.width / 2) {
+        touchLeftYRef.current = relY;
+      } else {
+        touchRightYRef.current = relY;
+      }
+    } else {
+      touchLeftYRef.current = relY;
+    }
+  };
+
+  const handleMouseLeave = () => {
+    if (controlType !== 'mouse') return;
+    touchLeftYRef.current = null;
+    touchRightYRef.current = null;
+  };
+
   const handleTouchEnd = (e: React.TouchEvent<HTMLDivElement>) => {
     // If no fingers active, clear
     if (e.touches.length === 0) {
@@ -1076,7 +1106,9 @@ export default function GameCanvas({
         onTouchStart={handleTouchStart}
         onTouchMove={handleTouchMove}
         onTouchEnd={handleTouchEnd}
-        className="relative flex items-center justify-center w-full flex-grow bg-black rounded-b-sm overflow-hidden shadow-2xl border-x border-b border-white/5 min-h-[300px] md:min-h-[420px] touch-none select-none"
+        onMouseMove={handleMouseMove}
+        onMouseLeave={handleMouseLeave}
+        className="relative flex items-center justify-center w-full flex-grow bg-black rounded-b-sm overflow-hidden shadow-2xl border-x border-b border-white/5 min-h-[300px] md:min-h-[420px] touch-none select-none cursor-custom"
       >
         <canvas ref={canvasRef} className="block transition-all duration-150 shadow-inner" id="pong-canvas" />
 
