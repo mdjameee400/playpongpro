@@ -83,6 +83,7 @@ export default function OnlineLobby({
       setErrorMessage('Please enter a valid room code.');
       return;
     }
+    console.log('[OnlineLobby] Sending JOIN_ROOM:', cleanedCode);
     multiplayer.send('JOIN_ROOM', { roomId: cleanedCode });
   };
 

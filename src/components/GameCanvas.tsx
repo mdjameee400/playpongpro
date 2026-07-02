@@ -436,6 +436,9 @@ export default function GameCanvas({
   useEffect(() => {
     if (mode !== 'online' || !roomId) return;
 
+    // Send READY when GameCanvas is mounted and ready
+    multiplayer.send('READY', {});
+
     const handleGameState = (data: GameStateSnapshot) => {
       // Sync authoritative positions
       ballRef.current.x = data.ball.x;

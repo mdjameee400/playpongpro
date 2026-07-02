@@ -239,7 +239,7 @@ export default function App() {
     setActiveScreen('playing');
 
     if (data.role !== 'spectator') {
-      multiplayer.send('READY', {});
+      // multiplayer.send('READY', {}); // Moved to GameCanvas
     }
   };
 
