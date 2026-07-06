@@ -267,6 +267,27 @@ async function startServer() {
           
           broadcastRoomUpdate(room);
         }
+        else if (type === "GET_ROOM_UPDATE") {
+          const rId = clientRoomMap.get(clientId);
+          if (rId) {
+            const room = rooms.get(rId);
+            if (room) {
+              ws.send(JSON.stringify({
+                type: "ROOM_UPDATE",
+                payload: {
+                  roomId: room.id,
+                  hostId: room.hostId,
+                  guestId: room.guestId,
+                  p1: room.p1,
+                  p2: room.p2,
+                  p1Ready: room.p1Ready,
+                  p2Ready: room.p2Ready,
+                  state: room.state
+                }
+              }));
+            }
+          }
+        }
         else if (type === "SELECT_SIDE") {
           const rId = clientRoomMap.get(clientId);
           if (rId) {

@@ -23,6 +23,7 @@ export type MessageType =
   | 'PEER_DISCONNECTED'
   | 'RECONNECT'
   | 'SELECT_SIDE'
+  | 'GET_ROOM_UPDATE'
   | 'ROOM_UPDATE';
 
 export interface MultiplayerEvent {

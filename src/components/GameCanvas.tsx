@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { GameTheme, AIDifficulty, GameMode, Ball, Paddle, GameStateSnapshot, RoomPhase } from '../types';
 import { multiplayer } from '../utils/multiplayer';
-import { Award, RotateCcw, Volume2, VolumeX, Pause, Play, Home } from 'lucide-react';
+import { Award, RotateCcw, Volume2, VolumeX, Pause, Play, Home, Activity, Wifi, WifiOff } from 'lucide-react';
 import { getTeamFlag } from './CupTournament';
 
 interface GameCanvasProps {
@@ -85,6 +85,12 @@ export default function GameCanvas({
   const [roundsWon, setRoundsWon] = useState({ p1: 0, p2: 0 });
   const [currentRoundNum, setCurrentRoundNum] = useState(1);
   const [roundBanner, setRoundBanner] = useState<string | null>(null);
+
+  // Latency & Connection Telemetry States
+  const [latency, setLatency] = useState<number | null>(null);
+  const [latencyHistory, setLatencyHistory] = useState<number[]>([]);
+  const [packetLoss, setPacketLoss] = useState<number>(0);
+  const [jitter, setJitter] = useState<number>(0);
 
   // References to keep track of current physics state without trigger re-renders
   const ballRef = useRef<Ball>({ x: VIRTUAL_WIDTH / 2, y: VIRTUAL_HEIGHT / 2, vx: INITIAL_BALL_SPEED, vy: 2, radius: BALL_RADIUS });
@@ -524,6 +530,9 @@ export default function GameCanvas({
     multiplayer.on('PHASE_CHANGED', handlePhaseChanged);
     multiplayer.on('ROOM_UPDATE', handleRoomUpdate);
 
+    // Fetch initial room configuration immediately to populate roles and state
+    multiplayer.send('GET_ROOM_UPDATE', {});
+
     // Initial server serve direction setup
     resetLocalBall(1);
 
@@ -533,6 +542,85 @@ export default function GameCanvas({
       multiplayer.off('ROOM_UPDATE', handleRoomUpdate);
     };
   }, [mode, roomId, scores.p1, scores.p2, gameState, localRole]);
+
+  // Latency & Connection Telemetry Monitoring
+  useEffect(() => {
+    if (mode !== 'online' || !roomId) {
+      setLatency(null);
+      setLatencyHistory([]);
+      setPacketLoss(0);
+      setJitter(0);
+      return;
+    }
+
+    const activePings = new Map<number, number>(); // timestamp -> sent timestamp
+    const rollingAttempts: boolean[] = []; // true = success, false = lost
+
+    const handlePong = (payload: { t: number }) => {
+      if (activePings.has(payload.t)) {
+        activePings.delete(payload.t);
+        const now = Date.now();
+        const rtt = now - payload.t;
+
+        // Record successful response
+        setLatency(rtt);
+        setLatencyHistory(prev => {
+          const updated = [...prev, rtt].slice(-15);
+          
+          // Calculate jitter (average deviation)
+          if (updated.length > 1) {
+            let diffSum = 0;
+            for (let i = 1; i < updated.length; i++) {
+              diffSum += Math.abs(updated[i] - updated[i - 1]);
+            }
+            setJitter(Math.round(diffSum / (updated.length - 1)));
+          } else {
+            setJitter(0);
+          }
+          
+          return updated;
+        });
+
+        // Add success to rolling history
+        rollingAttempts.push(true);
+        if (rollingAttempts.length > 15) rollingAttempts.shift();
+
+        // Calculate packet loss percentage
+        const lostCount = rollingAttempts.filter(x => !x).length;
+        setPacketLoss(Math.round((lostCount / rollingAttempts.length) * 100));
+      }
+    };
+
+    multiplayer.on('PONG', handlePong);
+
+    const intervalId = setInterval(() => {
+      const now = Date.now();
+
+      // Check if any previous pings in the active map have timed out (> 2000ms)
+      for (const [sentTime, _] of activePings.entries()) {
+        if (now - sentTime > 2000) {
+          activePings.delete(sentTime);
+          
+          // Add failure to rolling history
+          rollingAttempts.push(false);
+          if (rollingAttempts.length > 15) rollingAttempts.shift();
+          
+          // Calculate packet loss percentage
+          const lostCount = rollingAttempts.filter(x => !x).length;
+          setPacketLoss(Math.round((lostCount / rollingAttempts.length) * 100));
+        }
+      }
+
+      // Send new ping request
+      activePings.set(now, now);
+      multiplayer.send('PING', { t: now });
+    }, 1500); // 1.5s interval for lightweight heartbeat checking
+
+    return () => {
+      clearInterval(intervalId);
+      multiplayer.off('PONG', handlePong);
+    };
+  }, [mode, roomId]);
 
   // Handle local keys and emit paddle moves online
   useEffect(() => {
@@ -585,7 +673,7 @@ export default function GameCanvas({
       ctx.clearRect(0, 0, canvas.width, canvas.height);
       
       // Client-side prediction for online mode
-      if (mode === 'online' && gameState === 'playing') {
+      if (mode === 'online' && roomPhase === 'playing') {
         const ball = ballRef.current;
         ball.x += ball.vx;
         ball.y += ball.vy;
@@ -948,7 +1036,7 @@ export default function GameCanvas({
 
     animId = requestAnimationFrame(render);
     return () => cancelAnimationFrame(animId);
-  }, [theme, mode, gameState]);
+  }, [theme, mode, gameState, roomPhase]);
 
   // Handle Resize beautifully on viewport frame update
   useEffect(() => {
@@ -1203,7 +1291,7 @@ export default function GameCanvas({
         onTouchStart={handleTouchStart}
         onTouchMove={handleTouchMove}
         onTouchEnd={handleTouchEnd}
-        className={`relative flex items-center justify-center w-full flex-grow bg-black rounded-b-sm overflow-hidden shadow-2xl border-x border-b border-white/5 min-h-[300px] md:min-h-[420px] touch-none select-none ${controlType === 'mouse' && gameState === 'playing' ? 'cursor-none' : 'cursor-custom'}`}
+        className={`relative flex items-center justify-center w-full flex-grow bg-black rounded-b-none overflow-hidden shadow-2xl border-x border-b border-white/5 min-h-[300px] md:min-h-[420px] touch-none select-none ${controlType === 'mouse' && gameState === 'playing' ? 'cursor-none' : 'cursor-custom'}`}
       >
         <canvas ref={canvasRef} className="block transition-all duration-150 shadow-inner" id="pong-canvas" />
 
@@ -1524,6 +1612,147 @@ export default function GameCanvas({
             </div>
           </div>
         )}
+      </div>
+
+      {/* Real-time Connection Quality & Game Telemetry Footer */}
+      <div className="w-full bg-[#0d0d0f]/90 border-x border-b border-white/5 rounded-b-sm px-4 py-2 flex flex-col sm:flex-row items-center justify-between gap-2.5 text-[10px] text-white/50 select-none font-mono z-10">
+        {/* Left Side: Connection Status / Mode / Room ID */}
+        <div className="flex items-center gap-3 w-full sm:w-auto justify-between sm:justify-start">
+          <div className="flex items-center gap-1.5">
+            {mode === 'online' ? (
+              <>
+                <span className="relative flex h-2 w-2">
+                  <span className={`animate-ping absolute inline-flex h-full w-full rounded-full opacity-75 ${
+                    latency === null ? 'bg-red-400' :
+                    latency < 50 ? 'bg-emerald-400' :
+                    latency < 120 ? 'bg-teal-400' :
+                    latency < 220 ? 'bg-amber-400' : 'bg-red-500'
+                  }`} />
+                  <span className={`relative inline-flex rounded-full h-2 w-2 ${
+                    latency === null ? 'bg-red-500' :
+                    latency < 50 ? 'bg-emerald-500' :
+                    latency < 120 ? 'bg-teal-500' :
+                    latency < 220 ? 'bg-amber-500' : 'bg-red-600'
+                  }`} />
+                </span>
+                <span className="text-white/70 font-semibold uppercase tracking-wider flex items-center gap-1">
+                  {latency === null ? (
+                    <>
+                      <WifiOff className="w-3.5 h-3.5 text-red-400 animate-pulse" />
+                      Connecting...
+                    </>
+                  ) : (
+                    <>
+                      <Wifi className={`w-3.5 h-3.5 ${
+                        latency < 50 ? 'text-emerald-400' :
+                        latency < 120 ? 'text-teal-400' :
+                        latency < 220 ? 'text-amber-400' : 'text-red-400'
+                      }`} />
+                      {latency < 50 ? 'EXCELLENT' :
+                       latency < 120 ? 'GOOD' :
+                       latency < 220 ? 'FAIR' : 'POOR'}
+                    </>
+                  )}
+                </span>
+              </>
+            ) : (
+              <>
+                <span className="relative flex h-2 w-2">
+                  <span className="relative inline-flex rounded-full h-2 w-2 bg-indigo-500" />
+                </span>
+                <span className="text-white/70 font-semibold uppercase tracking-wider flex items-center gap-1">
+                  <Activity className="w-3.5 h-3.5 text-indigo-400" />
+                  LOCAL ENGINE
+                </span>
+              </>
+            )}
+          </div>
+
+          <div className="h-3 w-px bg-white/10 hidden sm:block" />
+
+          <span className="text-white/40">
+            {mode === 'online' ? `ROOM: ${roomId?.substring(0, 8)}...` : `MODE: ${mode.toUpperCase()}`}
+          </span>
+        </div>
+
+        {/* Center: Live Sparkline graph for online mode */}
+        {mode === 'online' && latencyHistory.length > 0 && (
+          <div className="flex items-center gap-2" title="Latency trends over last 15 packets">
+            <span className="text-[9px] text-white/30 uppercase tracking-wider">Trend:</span>
+            <div className="flex items-end gap-[2px] h-5 px-1 bg-white/[0.02] border border-white/5 rounded-[2px]">
+              {latencyHistory.map((val, idx) => {
+                // Normalize height between 2px and 16px (h-5 is 20px)
+                const minVal = Math.min(...latencyHistory);
+                const maxVal = Math.max(...latencyHistory);
+                const range = maxVal - minVal || 1;
+                const pct = (val - minVal) / range;
+                const barHeight = 2 + pct * 14; // scale to 2px - 16px
+                
+                const barColor = 
+                  val < 50 ? 'bg-emerald-500/60' :
+                  val < 120 ? 'bg-teal-500/60' :
+                  val < 220 ? 'bg-amber-500/60' : 'bg-red-500/60';
+
+                return (
+                  <div
+                    key={idx}
+                    className={`w-[3px] rounded-t-[1px] ${barColor} transition-all duration-300`}
+                    style={{ height: `${barHeight}px` }}
+                  />
+                );
+              })}
+            </div>
+          </div>
+        )}
+
+        {/* Right Side: Ping/Jitter/Loss Telemetry details */}
+        <div className="flex items-center gap-4 w-full sm:w-auto justify-between sm:justify-end text-[9px] sm:text-[10px]">
+          {mode === 'online' ? (
+            <>
+              <div className="flex items-center gap-1">
+                <span className="text-white/30 uppercase">RTT:</span>
+                <span className={`font-semibold tracking-tight ${
+                  latency === null ? 'text-white/30' :
+                  latency < 50 ? 'text-emerald-400' :
+                  latency < 120 ? 'text-teal-400' :
+                  latency < 220 ? 'text-amber-400' : 'text-red-400'
+                }`}>
+                  {latency !== null ? `${latency}ms` : '--'}
+                </span>
+              </div>
+
+              <div className="h-2 w-px bg-white/5" />
+
+              <div className="flex items-center gap-1" title="Variation in latency between packets">
+                <span className="text-white/30 uppercase">JITTER:</span>
+                <span className={`font-semibold tracking-tight ${
+                  jitter < 15 ? 'text-emerald-400/80' :
+                  jitter < 40 ? 'text-teal-400/80' :
+                  jitter < 80 ? 'text-amber-400/80' : 'text-red-400/80'
+                }`}>
+                  {latency !== null ? `${jitter}ms` : '--'}
+                </span>
+              </div>
+
+              <div className="h-2 w-px bg-white/5" />
+
+              <div className="flex items-center gap-1" title="Percentage of lost packets">
+                <span className="text-white/30 uppercase">LOSS:</span>
+                <span className={`font-semibold tracking-tight ${
+                  packetLoss === 0 ? 'text-emerald-400/80' :
+                  packetLoss < 10 ? 'text-amber-400/80' : 'text-red-400 animate-pulse'
+                }`}>
+                  {packetLoss}%
+                </span>
+              </div>
+            </>
+          ) : (
+            <div className="flex items-center gap-1 text-white/30">
+              <span>CONTROLS:</span>
+              <span className="text-white/60 uppercase">{controlType}</span>
+            </div>
+          )}
+        </div>
       </div>
     </div>
   );
