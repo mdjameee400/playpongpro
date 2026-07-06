@@ -21,7 +21,9 @@ export type MessageType =
   | 'ERROR'
   | 'QUEUED'
   | 'PEER_DISCONNECTED'
-  | 'RECONNECT';
+  | 'RECONNECT'
+  | 'SELECT_SIDE'
+  | 'ROOM_UPDATE';
 
 export interface MultiplayerEvent {
   type: MessageType;

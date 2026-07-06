@@ -67,6 +67,20 @@ export default function GameCanvas({
   const [scores, setScores] = useState({ p1: 0, p2: 0 });
   const [winner, setWinner] = useState<'p1' | 'p2' | null>(null);
 
+  // Dynamic role assignment & full room details for online side-selection
+  const [localRole, setLocalRole] = useState<'p1' | 'p2' | null>(role);
+  const [onlineRoomState, setOnlineRoomState] = useState<{
+    p1: string | null;
+    p2: string | null;
+    p1Ready: boolean;
+    p2Ready: boolean;
+    state: string;
+  } | null>(null);
+
+  useEffect(() => {
+    setLocalRole(role);
+  }, [role]);
+
   // Rounds state
   const [roundsWon, setRoundsWon] = useState({ p1: 0, p2: 0 });
   const [currentRoundNum, setCurrentRoundNum] = useState(1);
@@ -436,9 +450,6 @@ export default function GameCanvas({
   useEffect(() => {
     if (mode !== 'online' || !roomId) return;
 
-    // Send READY when GameCanvas is mounted and ready
-    multiplayer.send('READY', {});
-
     const handleGameState = (data: GameStateSnapshot) => {
       // Sync authoritative positions with interpolation
       const lerp = (a: number, b: number, n: number) => (1 - n) * a + n * b;
@@ -458,13 +469,13 @@ export default function GameCanvas({
       ballRef.current.vy = data.ball.vy;
       
       // Local paddle authority with server reconciliation (prevents self-paddles snapping back/glitching)
-      if (role === 'p1') {
+      if (localRole === 'p1') {
         const diffY = Math.abs(leftPaddleRef.current.y - data.leftPaddleY);
         if (diffY > 25) {
           leftPaddleRef.current.y = data.leftPaddleY;
         }
         rightPaddleRef.current.y = lerp(rightPaddleRef.current.y, data.rightPaddleY, 0.25);
-      } else if (role === 'p2') {
+      } else if (localRole === 'p2') {
         const diffY = Math.abs(rightPaddleRef.current.y - data.rightPaddleY);
         if (diffY > 25) {
           rightPaddleRef.current.y = data.rightPaddleY;
@@ -495,8 +506,23 @@ export default function GameCanvas({
       }
     };
 
+    const handleRoomUpdate = (data: any) => {
+      setOnlineRoomState(data);
+      setRoomPhase(data.state === 'waiting' ? 'lobby' : data.state);
+      
+      const myId = multiplayer.getClientId();
+      if (data.p1 === myId) {
+        setLocalRole('p1');
+      } else if (data.p2 === myId) {
+        setLocalRole('p2');
+      } else {
+        setLocalRole(null);
+      }
+    };
+
     multiplayer.on('GAME_STATE', handleGameState);
     multiplayer.on('PHASE_CHANGED', handlePhaseChanged);
+    multiplayer.on('ROOM_UPDATE', handleRoomUpdate);
 
     // Initial server serve direction setup
     resetLocalBall(1);
@@ -504,17 +530,18 @@ export default function GameCanvas({
     return () => {
       multiplayer.off('GAME_STATE', handleGameState);
       multiplayer.off('PHASE_CHANGED', handlePhaseChanged);
+      multiplayer.off('ROOM_UPDATE', handleRoomUpdate);
     };
-  }, [mode, roomId, scores.p1, scores.p2, gameState, role]);
+  }, [mode, roomId, scores.p1, scores.p2, gameState, localRole]);
 
   // Handle local keys and emit paddle moves online
   useEffect(() => {
-    if (mode !== 'online' || !roomId || !role) return;
+    if (mode !== 'online' || !roomId || !localRole) return;
 
     const interval = setInterval(() => {
       const leftPaddle = leftPaddleRef.current;
       const rightPaddle = rightPaddleRef.current;
-      let targetY = role === 'p1' ? leftPaddle.y : rightPaddle.y;
+      let targetY = localRole === 'p1' ? leftPaddle.y : rightPaddle.y;
 
       // Listen for local keyboard inputs depending on player's online seat
       if (keysPressedRef.current.has('w') || keysPressedRef.current.has('arrowup')) {
@@ -525,9 +552,16 @@ export default function GameCanvas({
       }
 
       // Support swipe touches as well
-      const touchY = role === 'p1' ? touchLeftYRef.current : touchRightYRef.current;
+      const touchY = localRole === 'p1' ? touchLeftYRef.current : touchRightYRef.current;
       if (touchY !== null) {
         targetY = Math.max(0, Math.min(VIRTUAL_HEIGHT - PADDLE_HEIGHT, touchY - PADDLE_HEIGHT / 2));
+      }
+
+      // Instantly update local client side paddle position for buttery smooth zero-latency movement
+      if (localRole === 'p1') {
+        leftPaddle.y = targetY;
+      } else if (localRole === 'p2') {
+        rightPaddle.y = targetY;
       }
 
       // Send to server
@@ -535,7 +569,7 @@ export default function GameCanvas({
     }, 16); // 60hz input capture
 
     return () => clearInterval(interval);
-  }, [mode, roomId, role]);
+  }, [mode, roomId, localRole]);
 
   // Main Canvas Painter (Theme engine, visual particle updater, grid layout)
   useEffect(() => {
@@ -965,8 +999,8 @@ export default function GameCanvas({
           touchRightYRef.current = relY;
         }
       } else if (mode === 'online') {
-        if (role === 'p1') touchLeftYRef.current = relY;
-        else if (role === 'p2') touchRightYRef.current = relY;
+        if (localRole === 'p1') touchLeftYRef.current = relY;
+        else if (localRole === 'p2') touchRightYRef.current = relY;
       } else {
         touchLeftYRef.current = relY;
       }
@@ -991,8 +1025,8 @@ export default function GameCanvas({
           touchRightYRef.current = relY;
         }
       } else if (mode === 'online') {
-        if (role === 'p1') touchLeftYRef.current = relY;
-        else if (role === 'p2') touchRightYRef.current = relY;
+        if (localRole === 'p1') touchLeftYRef.current = relY;
+        else if (localRole === 'p2') touchRightYRef.current = relY;
       } else {
         touchLeftYRef.current = relY;
       }
@@ -1022,9 +1056,9 @@ export default function GameCanvas({
           touchRightYRef.current = relY;
         }
       } else if (mode === 'online') {
-        if (role === 'p1') {
+        if (localRole === 'p1') {
           touchLeftYRef.current = relY;
-        } else if (role === 'p2') {
+        } else if (localRole === 'p2') {
           touchRightYRef.current = relY;
         }
       } else {
@@ -1035,7 +1069,7 @@ export default function GameCanvas({
 
     window.addEventListener('mousemove', handleGlobalMouseMove);
     return () => window.removeEventListener('mousemove', handleGlobalMouseMove);
-  }, [controlType, gameState, mode]);
+  }, [controlType, gameState, mode, localRole]);
 
   const handleTouchEnd = (e: React.TouchEvent<HTMLDivElement>) => {
     // If no fingers active, clear
@@ -1196,23 +1230,192 @@ export default function GameCanvas({
         )}
 
         {/* ROOM PHASE OVERLAY */}
-        {mode === 'online' && roomPhase && ['lobby', 'ready', 'countdown'].includes(roomPhase) && (
-          <div className="absolute inset-0 bg-black/90 flex flex-col items-center justify-center backdrop-blur-md transition-all animate-fade-in z-10">
-            <div className="bg-[#111113]/95 border border-white/10 rounded-sm p-8 text-center max-w-sm w-full mx-4 shadow-2xl">
-              <h2 className="text-xl font-bold text-white tracking-[0.2em] mb-2 uppercase">
-                {roomPhase === 'lobby' ? 'Waiting for Opponent...' : roomPhase === 'ready' ? 'Opponent Joined' : 'Match Starting'}
-              </h2>
-              <p className="text-[10px] tracking-wider text-white/40 mb-6 leading-relaxed">
-                {roomPhase === 'lobby' ? 'The game will begin once an opponent connects.' : roomPhase === 'ready' ? 'Press ready to begin the match.' : 'Get ready for kickoff...'}
-              </p>
-              {roomPhase === 'ready' && role !== null && (
-                <button
-                  onClick={() => multiplayer.send('READY')}
-                  className="px-6 py-2.5 bg-white text-black font-bold text-[10px] uppercase tracking-[0.15em] rounded-sm transition cursor-pointer"
-                >
-                  I'm Ready
-                </button>
-              )}
+        {mode === 'online' && roomPhase && ['lobby', 'ready', 'countdown', 'waiting'].includes(roomPhase) && (
+          <div className="absolute inset-0 bg-black/95 flex flex-col items-center justify-center backdrop-blur-md transition-all animate-fade-in z-10 p-4">
+            <div className="bg-[#111113]/98 border border-white/10 rounded-sm p-6 text-center max-w-md w-full shadow-2xl relative">
+              
+              {/* Header */}
+              <div className="mb-6">
+                <h2 className="text-xs font-bold text-white tracking-[0.25em] uppercase mb-1">
+                  MATCH LOBBY & SIDE SELECTION
+                </h2>
+                <div className="flex justify-center items-center gap-2 text-[9px] uppercase tracking-wider text-white/40">
+                  <span>ROOM CODE:</span>
+                  <span className="font-mono text-cyan-400 font-bold bg-white/5 px-2 py-0.5 rounded-sm border border-white/5">
+                    {roomId}
+                  </span>
+                </div>
+              </div>
+
+              {/* Side Selection Columns */}
+              <div className="grid grid-cols-2 gap-4 mb-6">
+                
+                {/* LEFT SIDE (WEST) */}
+                <div className={`p-4 rounded-sm border transition flex flex-col items-center min-h-[160px] justify-between ${
+                  onlineRoomState?.p1 === multiplayer.getClientId() 
+                    ? 'bg-emerald-500/5 border-emerald-500/40' 
+                    : 'bg-white/5 border-white/10'
+                }`}>
+                  <div className="w-full">
+                    <span className="text-[10px] font-bold text-white/50 tracking-widest uppercase block mb-1">LEFT SIDE (WEST)</span>
+                    <div className="h-px bg-white/10 w-full mb-3" />
+                  </div>
+
+                  <div className="flex flex-col items-center justify-center flex-1 py-2 w-full">
+                    {onlineRoomState?.p1 ? (
+                      <div className="space-y-1">
+                        <span className="text-xs font-semibold text-white tracking-wider block">
+                          {onlineRoomState.p1 === multiplayer.getClientId() ? "★ YOU" : "OPPONENT"}
+                        </span>
+                        <span className="text-[8px] font-mono text-white/30 block tracking-tight truncate max-w-[120px]">
+                          {onlineRoomState.p1}
+                        </span>
+                        <span className={`inline-block text-[8px] uppercase tracking-wider font-bold px-1.5 py-0.5 rounded-sm ${
+                          onlineRoomState.p1Ready ? 'bg-emerald-500/20 text-emerald-400 border border-emerald-500/30' : 'bg-amber-500/10 text-amber-400 border border-amber-500/20'
+                        }`}>
+                          {onlineRoomState.p1Ready ? 'READY' : 'SELECTING...'}
+                        </span>
+                      </div>
+                    ) : (
+                      <p className="text-[10px] text-white/30 italic">Vacant</p>
+                    )}
+                  </div>
+
+                  {/* Join Left Side Button */}
+                  {onlineRoomState?.p1 !== multiplayer.getClientId() ? (
+                    <button
+                      onClick={() => {
+                        playSound('paddle');
+                        multiplayer.send('SELECT_SIDE', { side: 'left' });
+                      }}
+                      disabled={onlineRoomState?.p1 !== null && onlineRoomState?.p1 !== undefined}
+                      className={`w-full py-1.5 text-[8px] uppercase tracking-[0.15em] font-bold rounded-sm border cursor-pointer transition ${
+                        onlineRoomState?.p1 
+                          ? 'bg-transparent border-white/5 text-white/20 cursor-not-allowed border-none' 
+                          : 'bg-white/5 border-white/15 hover:bg-white/10 text-white'
+                      }`}
+                    >
+                      {onlineRoomState?.p1 ? 'Taken' : 'Select Left'}
+                    </button>
+                  ) : (
+                    <span className="text-[8px] uppercase tracking-wider font-semibold text-emerald-400 bg-emerald-500/10 border border-emerald-500/20 px-3 py-1 rounded-sm w-full block text-center">
+                      Your Selected Side
+                    </span>
+                  )}
+                </div>
+
+                {/* RIGHT SIDE (EAST) */}
+                <div className={`p-4 rounded-sm border transition flex flex-col items-center min-h-[160px] justify-between ${
+                  onlineRoomState?.p2 === multiplayer.getClientId() 
+                    ? 'bg-emerald-500/5 border-emerald-500/40' 
+                    : 'bg-white/5 border-white/10'
+                }`}>
+                  <div className="w-full">
+                    <span className="text-[10px] font-bold text-white/50 tracking-widest uppercase block mb-1">RIGHT SIDE (EAST)</span>
+                    <div className="h-px bg-white/10 w-full mb-3" />
+                  </div>
+
+                  <div className="flex flex-col items-center justify-center flex-1 py-2 w-full">
+                    {onlineRoomState?.p2 ? (
+                      <div className="space-y-1">
+                        <span className="text-xs font-semibold text-white tracking-wider block">
+                          {onlineRoomState.p2 === multiplayer.getClientId() ? "★ YOU" : "OPPONENT"}
+                        </span>
+                        <span className="text-[8px] font-mono text-white/30 block tracking-tight truncate max-w-[120px]">
+                          {onlineRoomState.p2}
+                        </span>
+                        <span className={`inline-block text-[8px] uppercase tracking-wider font-bold px-1.5 py-0.5 rounded-sm ${
+                          onlineRoomState.p2Ready ? 'bg-emerald-500/20 text-emerald-400 border border-emerald-500/30' : 'bg-amber-500/10 text-amber-400 border border-amber-500/20'
+                        }`}>
+                          {onlineRoomState.p2Ready ? 'READY' : 'SELECTING...'}
+                        </span>
+                      </div>
+                    ) : (
+                      <p className="text-[10px] text-white/30 italic">Vacant</p>
+                    )}
+                  </div>
+
+                  {/* Join Right Side Button */}
+                  {onlineRoomState?.p2 !== multiplayer.getClientId() ? (
+                    <button
+                      onClick={() => {
+                        playSound('paddle');
+                        multiplayer.send('SELECT_SIDE', { side: 'right' });
+                      }}
+                      disabled={onlineRoomState?.p2 !== null && onlineRoomState?.p2 !== undefined}
+                      className={`w-full py-1.5 text-[8px] uppercase tracking-[0.15em] font-bold rounded-sm border cursor-pointer transition ${
+                        onlineRoomState?.p2 
+                          ? 'bg-transparent border-white/5 text-white/20 cursor-not-allowed border-none' 
+                          : 'bg-white/5 border-white/15 hover:bg-white/10 text-white'
+                      }`}
+                    >
+                      {onlineRoomState?.p2 ? 'Taken' : 'Select Right'}
+                    </button>
+                  ) : (
+                    <span className="text-[8px] uppercase tracking-wider font-semibold text-emerald-400 bg-emerald-500/10 border border-emerald-500/20 px-3 py-1 rounded-sm w-full block text-center">
+                      Your Selected Side
+                    </span>
+                  )}
+                </div>
+
+              </div>
+
+              {/* Ready / Start Control Section */}
+              <div className="border-t border-white/5 pt-4">
+                {(() => {
+                  const myId = multiplayer.getClientId();
+                  const amISelected = onlineRoomState?.p1 === myId || onlineRoomState?.p2 === myId;
+                  const bothSelected = onlineRoomState?.p1 !== null && onlineRoomState?.p2 !== null && onlineRoomState?.p1 !== undefined && onlineRoomState?.p2 !== undefined;
+                  const amIReady = onlineRoomState?.p1 === myId ? onlineRoomState?.p1Ready : (onlineRoomState?.p2 === myId ? onlineRoomState?.p2Ready : false);
+
+                  if (!amISelected) {
+                    return (
+                      <p className="text-[10px] tracking-wider text-amber-400 font-bold uppercase animate-pulse">
+                        Choose Left or Right Side to Join the Game!
+                      </p>
+                    );
+                  }
+
+                  if (!bothSelected) {
+                    return (
+                      <p className="text-[10px] tracking-wider text-white/40 uppercase animate-pulse">
+                        Waiting for another player to connect and select a side...
+                      </p>
+                    );
+                  }
+
+                  if (amIReady) {
+                    return (
+                      <div className="space-y-2">
+                        <p className="text-[10px] tracking-wider text-emerald-400 font-bold uppercase animate-pulse">
+                          Waiting for opponent to get ready...
+                        </p>
+                        <p className="text-[9px] text-white/30 italic">
+                          Kickoff begins immediately when both players are ready.
+                        </p>
+                      </div>
+                    );
+                  }
+
+                  return (
+                    <div className="flex flex-col items-center gap-2">
+                      <p className="text-[10px] tracking-wider text-white/60 mb-2 uppercase font-medium">
+                        Both sides claimed! Click ready to lock in.
+                      </p>
+                      <button
+                        onClick={() => {
+                          playSound('score');
+                          multiplayer.send('READY');
+                        }}
+                        className="px-8 py-2.5 bg-emerald-500 text-black hover:bg-emerald-400 font-bold text-[10px] uppercase tracking-[0.2em] rounded-sm transition cursor-pointer shadow-lg shadow-emerald-500/10"
+                      >
+                        I'm Ready
+                      </button>
+                    </div>
+                  );
+                })()}
+              </div>
+
             </div>
           </div>
         )}
@@ -1264,7 +1467,7 @@ export default function GameCanvas({
                 ) : mode === 'local' ? (
                   winner === 'p1' ? 'PLAYER 1 WINS' : 'PLAYER 2 WINS'
                 ) : (
-                  role === winner ? 'VICTORY' : 'DEFEAT'
+                  localRole === winner ? 'VICTORY' : 'DEFEAT'
                 )}
               </h2>
 
@@ -1273,7 +1476,7 @@ export default function GameCanvas({
               </p>
 
               {(() => {
-                const isLocalUserWinner = mode === 'online' ? (role === winner) : (winner === 'p1');
+                const isLocalUserWinner = mode === 'online' ? (localRole === winner) : (winner === 'p1');
                 const pointsDiff = mode === 'online' 
                   ? (isLocalUserWinner ? 15 : -5) 
                   : (isLocalUserWinner ? (totalRounds === 1 ? 10 : 20) : -5);
