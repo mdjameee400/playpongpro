@@ -5,7 +5,7 @@ import { createServer as createViteServer } from "vite";
 import http from "http";
 
 const app = express();
-const PORT = 3000;
+const PORT = process.env.PORT ? parseInt(process.env.PORT, 10) : 3000;
 
 app.get("/health", (req, res) => {
   res.json({ status: "ok", uptime: process.uptime() });
